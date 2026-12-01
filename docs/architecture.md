@@ -147,7 +147,10 @@ and every verifying share, by the same affine map `x -> a*x + c`. Because the
 Lagrange coefficients used in signing sum to one, the reconstructed key moves
 by exactly that map. Each party computes the BOLT 3 hashes itself from the
 group key and the per-commitment point; the revocation derivation also takes
-the per-commitment secret and checks it against the point. As in BIP-32
+the per-commitment secret and checks it against the point.
+`bolt3_derive_from_tweak` gives the `bolt3_derive` result from the hash
+`SHA256(per_commitment_point || basepoint)` instead of the point, for a signer
+that is given only the hash, as LND's remote signer is. As in BIP-32
 derivation, OT correlations, zero-share seeds and multiplication state are
 reused; signing session ids include the public key to keep each key's
 sessions distinct. Unlike BIP-32, the chain code is left unchanged.

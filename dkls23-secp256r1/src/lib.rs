@@ -236,12 +236,27 @@ mod tests {
         );
         let per_commitment_secret = p256::Scalar::from(3u64);
         let per_commitment_point = (test_pubkey() * per_commitment_secret).to_affine();
+        let tweak = p256::Scalar::from(11u64);
 
         let local = package.bolt3_derive(&per_commitment_point).unwrap();
         let revocation = package
             .bolt3_derive_revocation(&per_commitment_point)
             .unwrap();
+        let from_tweak = package.bolt3_derive_from_tweak(&tweak).unwrap();
+        assert_eq!(
+            from_tweak.verifying_key(),
+            &(test_pubkey() * (secret_key + tweak)).to_affine()
+        );
         for party in &parties {
+            let derived = party
+                .bolt3_derive_from_tweak(&tweak, compute_neo3_address)
+                .unwrap();
+            assert_eq!(from_tweak.verifying_key(), &derived.pk);
+            assert!(from_tweak.verify_share(
+                party.party_index,
+                &(test_pubkey() * derived.poly_point).to_affine()
+            ));
+
             let derived = party
                 .bolt3_derive(&per_commitment_point, compute_neo3_address)
                 .unwrap();
