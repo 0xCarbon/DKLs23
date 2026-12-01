@@ -2445,6 +2445,8 @@ mod tests {
                 .unwrap(),
             base.bolt3_derive_revocation(&per_commitment_point, &Scalar::from(5u64), no_address)
                 .unwrap(),
+            base.bolt3_derive_from_tweak(&Scalar::from(5u64), no_address)
+                .unwrap(),
         ];
 
         let one = PartyIndex::new(1).unwrap();

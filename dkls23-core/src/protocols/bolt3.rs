@@ -16,21 +16,36 @@
 //! `x ↦ a·x + c`. Signing reconstructs `sk = Σ lᵢ·xᵢ` with Lagrange
 //! coefficients that sum to one, so the mapped shares sign under `a·sk + c`.
 //!
+//! A signer can be handed the tweak `SHA256(per_commitment_point || basepoint)`
+//! without the point: LND's remote signer receives only the tweak. Such a
+//! signer maps with [`Party::bolt3_derive_from_tweak`] and
+//! [`PublicKeyPackage::bolt3_derive_from_tweak`], which shift by the tweak
+//! they are given, `x ↦ x + t`, and match [`Party::bolt3_derive`] when `t` is
+//! that hash.
+//!
 //! # Security
 //!
-//! Every tweak is a hash of public points, and each party computes it from
-//! the group key and the per-commitment point. A raw caller-supplied tweak is
-//! deliberately not exposed: a signature `(r, s)` on hash `m` under `a·X`
-//! gives the valid signature `(r, s/a)` on hash `m/a` under `X`, so whoever
-//! chooses a
+//! Every multiplicative factor is a hash of public points, and each party
+//! computes it from the group key and the per-commitment point. A raw
+//! caller-supplied factor is deliberately not exposed: a signature `(r, s)`
+//! on hash `m` under `a·X` gives the valid signature `(r, s/a)` on hash `m/a`
+//! under `X`, so whoever chooses a
 //! multiplicative factor can turn an approved signature into a signature
 //! under the base key on a message of their choice. A caller can still grind
 //! the per-commitment point, but cannot pick the hash outputs; and a
 //! signature `(r, s)` under a derived key `a·X + c·G` gives `(r, s/a)` under
 //! `X` on the hash `(m + r·c)/a`, which depends on the nonce `r`, fixed only after the
-//! message and the per-commitment point. This relies on the parties signing
-//! hashes they compute from transactions they validate, and on there being
-//! no presignatures.
+//! message and the per-commitment point.
+//!
+//! The tweak [`Party::bolt3_derive_from_tweak`] takes is the one
+//! caller-supplied scalar, and it is only ever an offset. With `a = 1` the
+//! argument above still holds: a signature `(r, s)` under `X + t·G` is a
+//! signature under `X` on the hash `m + r·t`, and since the derived public
+//! key is part of every signing message's session binding, `t` is fixed
+//! before `r` exists.
+//!
+//! This relies on the parties signing hashes they compute from transactions
+//! they validate, and on there being no presignatures.
 //!
 //! The derived party reuses the base-OT correlations, zero-share seeds and
 //! multiplication state, which never depend on the value of the share, as
@@ -45,9 +60,10 @@
 //! child of a derived party is a further additive shift under the same chain
 //! code.
 //!
-//! All executing parties must derive with the same per-commitment point. The
-//! derived public key is part of every signing message's session binding, so
-//! a mismatch aborts with a recoverable `SessionBindingMismatch`.
+//! All executing parties must derive with the same per-commitment point, or
+//! the same tweak. The derived public key is part of every signing message's
+//! session binding, so a mismatch aborts with a recoverable
+//! `SessionBindingMismatch`.
 //!
 //! [BOLT 3, "Key Derivation"]: https://github.com/lightning/bolts/blob/master/03-transactions.md#key-derivation
 
@@ -185,6 +201,22 @@ impl<C: DklsCurve> ShareMap<C> {
         Ok((map, commitment_factor))
     }
 
+    /// `localpubkey` and friends from the tweak instead of the point:
+    /// `x ↦ x + tweak`. A zero tweak is refused, as a zero hash is.
+    fn from_tweak(basepoint: &C::AffinePoint, tweak: &C::Scalar) -> Result<Self, Bolt3Error> {
+        if *basepoint == <C::AffinePoint as CurveAffine>::identity() {
+            return Err(Bolt3Error::IdentityPublicKey);
+        }
+        if bool::from(tweak.is_zero()) {
+            return Err(Bolt3Error::HashOutOfRange);
+        }
+        let generator = <C::AffinePoint as CurveAffine>::generator();
+        Ok(ShareMap {
+            factor: <C::Scalar as Field>::ONE,
+            offset_point: (generator * *tweak).to_affine(),
+        })
+    }
+
     fn apply_point(&self, point: &C::AffinePoint) -> C::AffinePoint {
         ((*point * self.factor) + C::ProjectivePoint::from(self.offset_point)).to_affine()
     }
@@ -307,6 +339,31 @@ impl<C: DklsCurve> Party<C> {
         let offset = Zeroizing::new(*per_commitment_secret * commitment_factor);
         map.apply_party(self, &offset, address_fn)
     }
+
+    /// Derives the share of the BOLT 3 `localprivkey`, `htlcprivkey` or
+    /// `delayedprivkey` from the tweak `SHA256(per_commitment_point ||
+    /// basepoint)` instead of the per-commitment point: `x + tweak`.
+    ///
+    /// For a signer that is given the tweak but not the point, as LND's
+    /// remote signer is. With that hash as the tweak, the result is the share
+    /// [`Party::bolt3_derive`] derives. The tweak is only added, never
+    /// multiplied; see the [module documentation](self). Every executing
+    /// party and the [`PublicKeyPackage`]
+    /// ([`PublicKeyPackage::bolt3_derive_from_tweak`]) must derive with the
+    /// same tweak.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Bolt3Error`] if the tweak is zero, or the key or the derived
+    /// key is the identity.
+    pub fn bolt3_derive_from_tweak(
+        &self,
+        tweak: &C::Scalar,
+        address_fn: impl Fn(&C::AffinePoint) -> String,
+    ) -> Result<Party<C>, Bolt3Error> {
+        let map = ShareMap::<C>::from_tweak(&self.pk, tweak)?;
+        map.apply_party(self, tweak, address_fn)
+    }
 }
 
 /// BOLT 3 derivations of a public key package, mirroring the [`Party`]
@@ -340,6 +397,21 @@ impl<C: DklsCurve> PublicKeyPackage<C> {
         per_commitment_point: &C::AffinePoint,
     ) -> Result<PublicKeyPackage<C>, Bolt3Error> {
         let (map, _) = ShareMap::<C>::revocation(self.verifying_key(), per_commitment_point)?;
+        map.apply_package(self)
+    }
+
+    /// Maps the group key (the basepoint) and every verifying share as
+    /// [`Party::bolt3_derive_from_tweak`] maps the shares.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`Bolt3Error`] if the group key is the identity, the tweak is
+    /// zero, or the derived key is the identity.
+    pub fn bolt3_derive_from_tweak(
+        &self,
+        tweak: &C::Scalar,
+    ) -> Result<PublicKeyPackage<C>, Bolt3Error> {
+        let map = ShareMap::<C>::from_tweak(self.verifying_key(), tweak)?;
         map.apply_package(self)
     }
 }
@@ -703,6 +775,66 @@ mod tests {
         assert_package_matches(&derived_package, &derived);
     }
 
+    /// The tweak LND sends is `SHA256(per_commitment_point || basepoint)`, so
+    /// deriving from it lands on exactly the shares `bolt3_derive` gives.
+    #[test]
+    fn test_bolt3_derive_from_tweak_matches_bolt3_derive() {
+        let (parties, package) = sample_parties();
+        let tweak = scalar(HASH_PER_COMMITMENT_BASE);
+        let derived: Vec<_> = parties
+            .iter()
+            .map(|party| party.bolt3_derive_from_tweak(&tweak, hex_address).unwrap())
+            .collect();
+
+        for (before, after) in parties.iter().zip(&derived) {
+            assert_eq!(after.pk, point(LOCAL_PUBLIC_KEY));
+            assert_metadata_preserved(before, after);
+            let from_point = before
+                .bolt3_derive(&per_commitment_point(), hex_address)
+                .unwrap();
+            assert_eq!(after.poly_point, from_point.poly_point);
+        }
+        assert_all_subsets_reconstruct(&derived, &scalar(LOCAL_PRIVATE_KEY));
+
+        let derived_package = package.bolt3_derive_from_tweak(&tweak).unwrap();
+        let from_point = package.bolt3_derive(&per_commitment_point()).unwrap();
+        assert_eq!(derived_package.verifying_key(), from_point.verifying_key());
+        assert_eq!(
+            derived_package.verifying_shares,
+            from_point.verifying_shares
+        );
+        assert_eq!(derived_package.threshold(), package.threshold());
+        assert_eq!(derived_package.share_count(), package.share_count());
+        assert_package_matches(&derived_package, &derived);
+    }
+
+    #[test]
+    fn test_bolt3_derive_from_tweak_rejects_zero_tweak_and_identity_key() {
+        let (parties, package) = sample_parties();
+        assert_eq!(
+            parties[0]
+                .bolt3_derive_from_tweak(&Scalar::ZERO, hex_address)
+                .unwrap_err(),
+            Bolt3Error::HashOutOfRange
+        );
+        assert_eq!(
+            package.bolt3_derive_from_tweak(&Scalar::ZERO).unwrap_err(),
+            Bolt3Error::HashOutOfRange
+        );
+
+        let cancelling = -scalar(BASE_SECRET);
+        assert_eq!(
+            parties[0]
+                .bolt3_derive_from_tweak(&cancelling, hex_address)
+                .unwrap_err(),
+            Bolt3Error::IdentityPublicKey
+        );
+        assert_eq!(
+            package.bolt3_derive_from_tweak(&cancelling).unwrap_err(),
+            Bolt3Error::IdentityPublicKey
+        );
+    }
+
     #[test]
     fn test_bolt3_derived_keys_sign() {
         let (parties, package) = sample_parties();
@@ -728,10 +860,19 @@ mod tests {
                     .unwrap()
             })
             .collect();
+        let from_tweak: Vec<_> = parties
+            .iter()
+            .map(|party| {
+                party
+                    .bolt3_derive_from_tweak(&scalar(HASH_PER_COMMITMENT_BASE), hex_address)
+                    .unwrap()
+            })
+            .collect();
 
         for (derived, expected_pk) in [
             (local, LOCAL_PUBLIC_KEY),
             (revocation, REVOCATION_PUBLIC_KEY),
+            (from_tweak, LOCAL_PUBLIC_KEY),
         ] {
             let (x_coord, signature) = sign_with(&derived, &signers(), &message)
                 .unwrap_or_else(|abort| panic!("aborted: {}", abort.description()));
@@ -803,6 +944,10 @@ mod tests {
                 .unwrap_err(),
             Bolt3Error::IdentityPublicKey
         );
+        assert_eq!(
+            package.bolt3_derive_from_tweak(&Scalar::ONE).unwrap_err(),
+            Bolt3Error::IdentityPublicKey
+        );
     }
 
     /// Signers that derived with different per-commitment points hold
@@ -819,6 +964,27 @@ mod tests {
         let message = tagged_hash(b"test-bolt3", &[b"commitment transaction"]);
         let abort = sign_with(&parties, &signers(), &message)
             .expect_err("signers disagreeing on the per-commitment point must abort");
+        assert_eq!(abort.kind, AbortKind::Recoverable);
+        assert!(matches!(
+            abort.reason,
+            AbortReason::SessionBindingMismatch { .. }
+        ));
+    }
+
+    #[test]
+    fn test_mismatched_tweaks_abort_recoverably() {
+        let (mut parties, _) = sample_parties();
+        let tweak = scalar(HASH_PER_COMMITMENT_BASE);
+        parties[0] = parties[0]
+            .bolt3_derive_from_tweak(&tweak, hex_address)
+            .unwrap();
+        parties[1] = parties[1]
+            .bolt3_derive_from_tweak(&(tweak + Scalar::ONE), hex_address)
+            .unwrap();
+
+        let message = tagged_hash(b"test-bolt3", &[b"commitment transaction"]);
+        let abort = sign_with(&parties, &signers(), &message)
+            .expect_err("signers disagreeing on the tweak must abort");
         assert_eq!(abort.kind, AbortKind::Recoverable);
         assert!(matches!(
             abort.reason,

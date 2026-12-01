@@ -118,8 +118,9 @@ the helper. Requirements:
 ## BOLT 3 Key Derivation
 
 `protocols/bolt3.rs` derives Lightning per-commitment and revocation key
-shares. The tweaks are BOLT 3 hashes of public points that every party
-computes itself; there is no API that applies a caller-supplied scalar. This is
+shares. Every multiplicative factor is a BOLT 3 hash of public points that
+each party computes itself; there is no API that multiplies a share by a
+caller-supplied scalar. This is
 deliberate: a signature `(r, s)` on hash `m` under `a*X` gives the valid
 signature `(r, s/a)` on hash `m/a` under `X`, so whoever chooses a
 multiplicative factor `a` could
@@ -131,7 +132,16 @@ per-commitment point but cannot pick the outputs. A signature under a derived
 key `a*X + c*G` gives the signature `(r, s/a)` under `X` on the hash
 `(m + r*c)/a`, which depends
 on the nonce `r`; `r` is fixed only after the message and the per-commitment
-point. This relies on two things: parties sign hashes they compute from
+point.
+
+The one caller-supplied scalar is the tweak `bolt3_derive_from_tweak` takes,
+for a signer that is given `SHA256(per_commitment_point || basepoint)` without
+the point (LND's remote signer is one). It is only ever an offset: with
+`a = 1`, a signature under `X + t*G` gives the signature `(r, s)` under `X` on
+the hash `m + r*t`. The derived public key is part of the session binding, so
+`t` is fixed before `r` is, and the caller cannot pick that hash either.
+
+All of this relies on two things: parties sign hashes they compute from
 transactions they validate, and there are no presignatures (no `r` known
 before the message and key are fixed).
 
@@ -142,11 +152,11 @@ the state is shared:
 - a `BanCounterparty` abort under any derived key applies to the base key
   and every key derived from it;
 - a leaked derived private key reveals the base key (`x = (x' - c)/a`, with
-  `a` public; `c` is public for `bolt3_derive` and known to the counterparty
-  for the revocation key), and a leaked derived share reveals the base share
-  the same way.
+  `a` public; `c` is public for `bolt3_derive` and `bolt3_derive_from_tweak`
+  and known to the counterparty for the revocation key), and a leaked derived
+  share reveals the base share the same way.
 
-Signers that derive with different per-commitment points hold different
+Signers that derive with different per-commitment points or tweaks hold different
 public keys and abort with a recoverable `SessionBindingMismatch`. The
 revocation derivation takes the counterparty's per-commitment secret and
 rejects it unless it matches the per-commitment point; callers should hold it
