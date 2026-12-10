@@ -1,25 +1,12 @@
-# Description
+## Summary
 
-Please include a summary of the change and which issue is fixed. Please delete options that are not relevant.
-
-Issue: [#00](link)
-
-## Features
-
-- [ ] Feat A
-- [ ] Feat B
-
-## Fixes
-
-- [ ] Fix A
-- [ ] Fix B
+Describe what changed and why. Link the related issue (`Fixes #...` or approved Feature Proposal `#...`).
 
 ## Checklist
 
-- [ ] I have performed a self-review of my own code
-- [ ] My changes generate no new warnings
-- [ ] I have made corresponding changes to the documentation
-- [ ] I have added tests that prove my feat/fix is effective and works
-- [ ] New and existing tests pass locally with my changes
-
-## Observations
+- [ ] `cargo fmt --all --check`, `cargo clippy --workspace --all-targets`, and `cargo test --workspace --release --features dkls23/secp256r1` pass cleanly.
+- [ ] Bug fixes include a regression test that fails before the fix.
+- [ ] Performance changes include reproducible benchmark evidence (exact command, `rustc --version`, Cargo features/profile, CPU, OS/target, and raw output).
+- [ ] Cryptographic soundness, `#![forbid(unsafe_code)]`, secret zeroization (`Zeroize`), constant-time (`subtle`), and abort-classification invariants are preserved (with `docs/security.md` / `docs/architecture.md` updated where applicable).
+- [ ] New features or public API additions reference a prior **approved Feature Proposal** issue.
+- [ ] I agree that this contribution is dual-licensed under `Apache-2.0 OR MIT`.

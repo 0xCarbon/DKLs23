@@ -1,0 +1,72 @@
+name: Bug Report
+description: Report a defect, panic, build failure, or protocol / address derivation error.
+labels: ["bug", "triage"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thank you for reporting a bug. Please verify against the latest commit
+        on `dev`. For security vulnerabilities, **do not** open a public issue;
+        use [GitHub Security Advisories](https://github.com/0xCarbon/DKLs23/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Crate(s) and Version or Commit SHA
+      description: Affected crate(s) (`dkls23`, `dkls23-core`, `dkls23-secp256k1`, `dkls23-secp256r1`) and release version or `git rev-parse --short HEAD`.
+      placeholder: "e.g. dkls23-core 0.6.2 or commit b2b1cc5"
+    validations:
+      required: true
+  - type: input
+    id: rust_version
+    attributes:
+      label: Rust Toolchain Version
+      description: Output of `rustc --version`.
+      placeholder: "rustc 1.88.0 (...)"
+    validations:
+      required: true
+  - type: dropdown
+    id: component
+    attributes:
+      label: Protocol Component
+      options:
+        - DKG (Distributed Key Generation)
+        - Threshold Signing
+        - Key Refresh (full or fast)
+        - Share Repair
+        - BIP-32 / BOLT 3 Key Derivation
+        - Curve / Blockchain Address Computation
+        - Serialization / Message Framing
+        - Build / Feature Flags / Platform
+    validations:
+      required: true
+  - type: input
+    id: target
+    attributes:
+      label: Target Platform and Cargo Features
+      description: Target triple, OS/architecture, and enabled Cargo features (e.g. `secp256k1`, `secp256r1`, `--no-default-features`).
+      placeholder: "x86_64-unknown-linux-gnu, features: secp256k1, secp256r1, serde"
+    validations:
+      required: true
+  - type: textarea
+    id: reproducer
+    attributes:
+      label: Minimal Rust Reproducer
+      description: Provide a minimal Rust test or snippet that reliably reproduces the issue.
+      render: rust
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected Behavior
+      description: What did you expect to happen?
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual Behavior / Output
+      description: Include full `cargo test` output, panic backtrace, or error message.
+      render: shell
+    validations:
+      required: true

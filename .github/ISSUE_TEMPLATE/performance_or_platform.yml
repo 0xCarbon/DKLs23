@@ -1,0 +1,42 @@
+name: Performance or Platform Enablement
+description: Propose a measured performance improvement or OS/architecture/target enablement.
+labels: ["performance", "platform"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Performance improvements and platform/target enablement are first-class
+        contributions. Please provide reproducible environment details and
+        measured `--release` benchmark evidence where applicable.
+  - type: dropdown
+    id: category
+    attributes:
+      label: Category
+      options:
+        - Performance improvement (OT / multiplication / DKG / signing / allocations)
+        - Platform or target enablement (OS / CPU architecture / wasm32)
+        - Feature-flag compatibility, cross-compilation, or CI portability
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Environment (Rust Version, CPU, Target Triple, Cargo Features)
+      placeholder: "rustc 1.88.0, aarch64-unknown-linux-gnu, features: secp256k1, serde"
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: Problem and Proposed Change
+      description: Describe the bottleneck or target capability and how the change addresses it while preserving `#![forbid(unsafe_code)]`, secret zeroization, constant-time operations, and protocol soundness.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Benchmark Evidence or Target Verification Details
+      description: Include exact Cargo commands, raw before-and-after `--release` benchmark output at public entry points, or target toolchain/runtime verification details.
+      render: shell
+    validations:
+      required: true

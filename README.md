@@ -51,15 +51,19 @@ cargo test
 
 ## Contributing
 
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for details on how to get started.
+Contributions are focused on **bug fixes, conformance and cryptographic tests, performance improvements (with benchmark evidence), documentation, and platform enablement**. New features and public API additions carry permanent maintenance cost (*"free as in puppy"*) and require an approved **Feature Proposal** issue before any code is written.
+
+See [CONTRIBUTING.md](CONTRIBUTING.md) for full guidelines.
 
 ## Security
 
-For information on how to report security vulnerabilities, please see our [SECURITY.md](SECURITY.md).
+Report security vulnerabilities **exclusively** via [GitHub Security Advisories](https://github.com/0xCarbon/DKLs23/security/advisories/new) (do not open public issues; there is no email fallback). Please allow up to **30 days** for an initial response and triage.
+
+See [SECURITY.md](SECURITY.md) for the full policy and threat model, and [docs/security.md](docs/security.md) for cryptographic security considerations.
 
 ## Code of Conduct
 
-This project is released with a [Contributor Code of Conduct](CODE_OF_CONDUCT.md). By participating you agree to abide by its terms.
+Participation in this project is governed by the [Contributor Covenant Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

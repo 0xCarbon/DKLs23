@@ -1,91 +1,143 @@
 # Contributing to DKLs23
-First off, thank you for considering contributing to our project! We appreciate your time and effort.
 
-## Table of Contents
+Thank you for contributing. Before opening a pull request, read this guide
+carefully — especially our policy on scope and new features.
 
-- [How to Contribute](#how-to-contribute)
-  - [Reporting Bugs](#reporting-bugs)
-  - [Suggesting Enhancements](#suggesting-enhancements)
-  - [Submitting Changes](#submitting-changes)
-- [Setup Instructions](#setup-instructions)
-  - [Installing Rust](#installing-rust)
-  - [Cloning the Repository](#cloning-the-repository)
-  - [Installing Dependencies](#installing-dependencies)
-  - [Building the Project](#building-the-project)
-- [Code Style](#code-style)
-- [Running Tests](#running-tests)
-- [Code of Conduct](#code-of-conduct)
-- [Acknowledgments](#acknowledgments)
+## Contribution Philosophy
 
-## How to Contribute
+This project welcomes and prioritizes contributions in five areas:
 
-### Reporting Bugs
-If you find a bug, please report it by opening an issue on our [GitHub Issues](https://github.com/0xCarbon/DKLs23/issues) page. Include the following details:
-- A clear and descriptive title.
-- A detailed description of the issue.
-- Steps to reproduce the issue.
-- Any relevant logs or screenshots.
+1. **Bug fixes** (with a regression test that fails before the fix).
+2. **Conformance and cryptographic tests** (protocol edge cases, adversarial
+   message tampering, session-binding checks, test vectors, property tests).
+3. **Performance improvements** (backed by reproducible benchmark evidence at
+   public entry points).
+4. **Documentation** (crate docs, protocol and architecture notes, security
+   documentation, runnable examples).
+5. **Platform enablement** (OS, CPU architecture, `wasm32` and
+   cross-compilation support, CI portability).
 
-### Suggesting Enhancements
-We welcome suggestions for new features or improvements. Please open an issue on our [GitHub Issues](https://github.com/0xCarbon/DKLs23/issues) page and describe your idea in detail. Include:
-- A clear and descriptive title.
-- A detailed description of the enhancement.
-- Any relevant examples or use cases.
+### New Features Are "Free as in Puppy"
 
-### Submitting Changes
-1. Fork the repository.
-2. Create a new branch following [conventional commits](https://www.conventionalcommits.org/en/v1.0.0/) pattern (`git checkout -b <branch-name>`)
-3. Make your changes.
-4. Commit your changes (`git commit -m 'feat: describe your feature'`).
-5. Push to the branch (`git push origin <branch-name>`).
-6. Create a new Pull Request.
+New features and additions to the public API require **extensive
+justification**.
 
+Following Richard Hipp's well-known SQLite principle: bug fixes and
+optimizations are *free as in beer*, whereas new features and public API
+surface are *free as in puppy*. Accepting a feature does not end when a pull
+request merges — someone has to feed, maintain, audit, document, test across
+every curve, feature flag, and target platform, optimize, secure, and evolve
+that surface for the entire lifetime of the project.
 
-## Setup Instructions
-### Installing Rust
+Therefore:
 
-To contribute to this project, you need to have Rust installed on your machine. You can install Rust by following these steps:
+- **Open a Feature Proposal issue first.** Before writing code for any new
+  feature, protocol extension, or public API addition, open a
+  [Feature Proposal](https://github.com/0xCarbon/DKLs23/issues/new?template=feature_proposal.yml)
+  and secure **explicit maintainer approval**.
+- **Explain why it belongs inside `DKLs23`.** Show why the capability cannot
+  live cleanly in caller code, in [libtss](https://github.com/0xCarbon/libtss),
+  or in an external crate built on `dkls23-core` and `DklsCurve`. Analyze its
+  long-term API and maintenance cost, cryptographic soundness, constant-time
+  and zeroization impact, and dependency footprint.
+- **Unsolicited feature PRs may be closed without review.** Submitting code
+  without prior design agreement wastes both your time and maintainer review
+  capacity.
 
-1. Open a terminal.
-2. Run the following command to install Rust using `rustup`:
-```bash
+## Setup
+
+You need **Rust 1.88 or newer** (see `rust-version` in each crate's
+`Cargo.toml`). If you do not have Rust installed, install it with `rustup`:
+
+```sh
 curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh
-```
-3. Follow the on-screen instructions to complete the installation.
-4. After installation, ensure that Rust is installed correctly by running:
-```bash
 rustc --version
 ```
-### Cloning the Repository
-Once Rust is installed, you can clone the repository:
 
-1. Open a terminal.
-2. Run the following commands:
-```bash
-git clone https://github.com/0xCarbon/DKLs23 cd DKLs23
+Clone the repository and work against the `dev` branch:
+
+```sh
+git clone https://github.com/0xCarbon/DKLs23.git
+cd DKLs23
 ```
-### Installing Dependencies
-This project uses Cargo, Rust's package manager, to manage dependencies. To install the necessary dependencies, run:
-```bash
-cargo build
+
+The Cargo workspace contains four crates:
+
+- `dkls23` — umbrella crate re-exporting `dkls23-core` and optional curve crates
+- `dkls23-core` — curve-generic threshold ECDSA protocol implementation
+- `dkls23-secp256k1` — secp256k1 instantiation and chain address helpers
+- `dkls23-secp256r1` — NIST P-256 instantiation and chain address helpers
+
+### Verification Commands
+
+Run the formatting, lint, and test checks locally before opening a pull
+request:
+
+```sh
+cargo fmt --all --check
+cargo clippy --workspace --all-targets
+cargo test --workspace --release --features dkls23/secp256r1
 ```
-This command will fetch all the dependencies and build them along with the project.
 
-### Building the Project
-To build the project, run:
-```bash
-cargo build
+For faster iteration during development, you can run `cargo test --workspace`
+(or scope to a single crate with `-p dkls23-core`). When touching dependencies
+or public documentation, also verify:
+
+```sh
+cargo doc --workspace --no-deps
+cargo audit
 ```
-This will compile DKLs23 and create rust libraries (`libdkls23.d` and `libdkls23.rlib`) in the `target/debug` directory.
 
-## Code Style
-Please follow our coding conventions and style guides. We use [Rustfmt](https://github.com/rust-lang/rustfmt) for formatting Rust code. You can run `cargo fmt` to format your code.
+## Engineering and Cryptographic Rules
 
-## Running Tests
-Make sure all tests pass before submitting your changes. You can run tests using `cargo test`.
+- **No `unsafe` code.** `dkls23-core` enforces `#![forbid(unsafe_code)]`. Do
+  not introduce `unsafe` blocks anywhere in the workspace.
+- **Secret hygiene and zeroization.** Types holding secret material must
+  implement `Zeroize` / `ZeroizeOnDrop`. Single-use signing state remains
+  non-`Clone` and must omit secret fields from `Debug` output.
+- **Constant-time handling.** Compare commitments and select secret bits using
+  `subtle` primitives without data-dependent branches.
+- **Protocol soundness and abort classification.** Preserve Fiat-Shamir
+  transcript binding, session-binding validation, and the boundary between
+  `AbortKind::Recoverable` and `AbortKind::BanCounterparty`.
+- **Safe randomness.** Never weaken RNG usage in production builds;
+  `insecure-rng` must remain strictly gated to `cfg(test)`.
+- **Minimal, audited dependencies.** Keep dependencies minimal and audited,
+  preserve optional `serde` feature gating (`default-features = false`), and
+  maintain `wasm32` target compatibility.
 
-## Code of Conduct
-Please note that this project is released with a [Contributor Code of Conduct](CODE_OF_CONDUCT.md). By participating in this project you agree to abide by its terms.
+## Benchmarks and Performance Evidence
 
-## Acknowledgments
-Thank you for contributing with us!
+Performance pull requests must include measured, reproducible evidence on a
+quiet machine at public entry points — never extrapolated or unmeasured claims.
+
+Run paired or interleaved baseline vs. candidate measurements in `--release`
+mode to cancel thermal throttling and background noise, and include in your
+pull request description:
+
+- Exact command(s) run
+- `rustc --version` and Cargo feature flags / build profile
+- CPU model and OS / target triple
+- Raw before-and-after benchmark output
+
+## Commit Messages and Pull Requests
+
+- Follow [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/)
+  (for example: `fix(core): ...`, `perf(ot): ...`, `test: ...`, `docs: ...`,
+  `chore(ci): ...`).
+- Target `dev` and keep each pull request focused on a single concern.
+- Start every bug fix with a regression test that fails on the current code for
+  the intended defect.
+- Update [docs/security.md](docs/security.md) or
+  [docs/architecture.md](docs/architecture.md) whenever protocol flows,
+  assumptions, or security boundaries change.
+
+## Licensing and Code of Conduct
+
+By submitting a contribution, you agree that your contribution is dual-licensed
+under the [Apache License 2.0](LICENSE-APACHE) and the
+[MIT License](LICENSE-MIT), at the recipient's option, with no additional terms
+or conditions.
+
+Participation in this project is governed by our
+[Code of Conduct](CODE_OF_CONDUCT.md).

@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability (GitHub Security Advisories)
+    url: https://github.com/0xCarbon/DKLs23/security/advisories/new
+    about: Report security vulnerabilities privately via GitHub Security Advisories only. Do not open public issues.

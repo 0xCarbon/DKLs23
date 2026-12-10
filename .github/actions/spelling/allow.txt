@@ -47,3 +47,13 @@ Dogecoin
 LND
 microarchitectural
 lagrange
+Hipp
+SQLite
+aarch
+darwin
+deps
+enablement
+PRs
+wasm
+xCarbon
+zeroization

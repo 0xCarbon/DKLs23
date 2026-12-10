@@ -1,0 +1,56 @@
+name: Feature Proposal
+description: Propose a new feature or public API addition (requires explicit maintainer approval before coding).
+labels: ["proposal", "needs-approval"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        ### Read Before Submitting: New Features Are "Free as in Puppy"
+
+        Bug fixes, conformance and cryptographic tests, measured performance
+        improvements, documentation, and platform enablement are always welcome.
+        **New features and additions to the public API require extensive
+        justification and explicit maintainer approval before any code is
+        written.**
+
+        Following Richard Hipp's SQLite "free as in puppy" principle, every new
+        feature creates a permanent obligation to maintain, audit, document,
+        optimize, secure, and test that surface across every curve, feature
+        flag, and target platform for the lifetime of the project. Unsolicited
+        feature pull requests without prior approval on an issue like this may
+        be closed without review.
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem Statement
+      description: What concrete problem does this solve, and who is affected?
+    validations:
+      required: true
+  - type: textarea
+    id: why_in_library
+    attributes:
+      label: Why This Cannot Live Outside the Library
+      description: Explain why callers cannot implement this cleanly in application code, in `libtss`, or in an external crate built on `dkls23-core` and `DklsCurve` without expanding the public API surface.
+    validations:
+      required: true
+  - type: textarea
+    id: maintenance_cost
+    attributes:
+      label: Long-Term API and Maintenance Cost Analysis
+      description: Describe the proposed public types/functions/features, edge cases, backward-compatibility commitment, test matrix burden, and ongoing maintenance cost.
+    validations:
+      required: true
+  - type: textarea
+    id: invariants
+    attributes:
+      label: Cryptographic, Security, and Dependency Impact
+      description: Confirm impact on protocol soundness, abort classification, `#![forbid(unsafe_code)]`, `Zeroize`/constant-time invariants, dependency footprint, optional `serde`, and `wasm32` compatibility.
+    validations:
+      required: true
+  - type: checkboxes
+    id: acknowledgement
+    attributes:
+      label: Process Acknowledgement
+      options:
+        - label: I understand that explicit maintainer approval on this issue is required before opening a pull request.
+          required: true
