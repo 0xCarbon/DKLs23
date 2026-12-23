@@ -768,12 +768,64 @@ impl<C: DklsCurve> MulReceiver<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utilities::ot::extension::{EXTENDED_BATCH_SIZE, OTE_NONCE_LEN, OT_SECURITY};
     use elliptic_curve::CurveArithmetic;
     use k256::Secp256k1;
     use rand::RngExt;
 
     type TestCurve = Secp256k1;
     type Scalar = <TestCurve as CurveArithmetic>::Scalar;
+
+    #[test]
+    fn test_shared_random_values_bind_endemic_ot_transcript() {
+        let session_id = b"multiplication transcript";
+        let salt = [0; OTE_NONCE_LEN];
+        let data = OTEDataToSender {
+            nonce: [0; OTE_NONCE_LEN],
+            u: vec![[0; (EXTENDED_BATCH_SIZE / 8) as usize]; KAPPA as usize],
+            verify_x: [0; (OT_SECURITY / 8) as usize],
+            verify_t: vec![[0; (OT_SECURITY / 8) as usize]; KAPPA as usize],
+        };
+        let receiver = receiver_transcript(session_id, &data);
+        let mut tau = vec![vec![Scalar::ZERO; BATCH_SIZE as usize]; OT_WIDTH as usize];
+        let baseline = shared_random_values::<TestCurve>(session_id, &receiver, &salt, &tau);
+        let changes = |sid: &[u8], digest: &HashOutput, salt: &OteNonce, tau: &[Vec<Scalar>]| {
+            let values = shared_random_values::<TestCurve>(sid, digest, salt, tau);
+            values.0 != baseline.0 && values.1 != baseline.1
+        };
+
+        assert!(changes(b"another session", &receiver, &salt, &tau));
+        let other_receiver = receiver_transcript(b"another session", &data);
+        assert!(changes(session_id, &other_receiver, &salt, &tau));
+
+        let mut other_salt = salt;
+        other_salt[0] ^= 1;
+        assert!(changes(session_id, &receiver, &other_salt, &tau));
+
+        let receiver_mutations: [(&str, fn(&mut OTEDataToSender)); 4] = [
+            ("u", |data| data.u[0][0] ^= 1),
+            ("verify_x", |data| data.verify_x[0] ^= 1),
+            ("verify_t", |data| data.verify_t[0][0] ^= 1),
+            ("nonce", |data| data.nonce[0] ^= 1),
+        ];
+        for (field, mutate) in receiver_mutations {
+            let mut changed = data.clone();
+            mutate(&mut changed);
+            let digest = receiver_transcript(session_id, &changed);
+            assert!(changes(session_id, &digest, &salt, &tau), "{field}");
+        }
+
+        for row in 0..tau.len() {
+            for column in 0..tau[row].len() {
+                tau[row][column] = Scalar::ONE;
+                assert!(
+                    changes(session_id, &receiver, &salt, &tau),
+                    "tau[{row}][{column}]"
+                );
+                tau[row][column] = Scalar::ZERO;
+            }
+        }
+    }
 
     fn prepare_mul_receiver_inputs(
         session_id: &[u8; 32],
