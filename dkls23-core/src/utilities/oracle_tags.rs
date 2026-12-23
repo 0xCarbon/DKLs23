@@ -10,6 +10,8 @@ pub const TAG_COMMITMENT: &[u8] = b"dkls23/commitment/v1";
 pub const TAG_DLOG_PROOF_FISCHLIN: &[u8] = b"dkls23/proofs/dlog/fischlin/v1";
 /// DLog proof commitment oracle.
 pub const TAG_DLOG_PROOF_COMMITMENT: &[u8] = b"dkls23/proofs/dlog/commitment/v1";
+/// Party-specific proof session for DKG and refresh.
+pub(crate) const TAG_SHARE_PROOF_SESSION: &[u8] = b"dkls23/share-proof/session/v1";
 /// EncProof Fiat-Shamir oracle.
 pub const TAG_ENCPROOF_FS: &[u8] = b"dkls23/proofs/enc/fs/v1";
 
@@ -77,6 +79,7 @@ pub const ALL_TAGS: &[&[u8]] = &[
     TAG_COMMITMENT,
     TAG_DLOG_PROOF_FISCHLIN,
     TAG_DLOG_PROOF_COMMITMENT,
+    TAG_SHARE_PROOF_SESSION,
     TAG_ENCPROOF_FS,
     TAG_ZERO_SHARE_FRAGMENT,
     TAG_ZERO_SHARE_SEED_CONTEXT,
