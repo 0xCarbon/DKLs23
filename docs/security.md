@@ -69,6 +69,10 @@ produces a recoverable `NoncePointMismatch`. The mismatch alone cannot
 identify a signer to ban. See steps 3d and 4a of
 [ePrint 2026/929](https://eprint.iacr.org/2026/929).
 
+Phase 4 also always chooses `min(s, n - s)`, the low-s alternative to
+step 4c. Every signer uses the same canonical sign for `s`, and the recovery
+ID corresponds to the canonical signature.
+
 ## Memory Safety
 
 - `#![forbid(unsafe_code)]` is enforced crate-wide.

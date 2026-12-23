@@ -69,12 +69,11 @@ impl<'a, C: DklsCurve> SignSession<'a, C> {
         Ok(broadcast)
     }
 
-    /// Finalizes signing using broadcasts keyed by authenticated sender,
-    /// including the local broadcast under this party's index.
+    /// Produces a low-s signature using broadcasts keyed by authenticated
+    /// sender, including the local broadcast under this party's index.
     pub fn phase4(
         mut self,
         received: &BTreeMap<PartyIndex, Broadcast3to4<C>>,
-        normalize: bool,
     ) -> Result<EcdsaSignature, Abort> {
         let nonce_point = self.nonce_point.take().ok_or_else(|| {
             Abort::recoverable(
@@ -84,9 +83,7 @@ impl<'a, C: DklsCurve> SignSession<'a, C> {
                 },
             )
         })?;
-        let (s_hex, recovery_id) =
-            self.party
-                .sign_phase4(&self.data, &nonce_point, received, normalize)?;
+        let (s_hex, recovery_id) = self.party.sign_phase4(&self.data, &nonce_point, received)?;
 
         let mut r = [0u8; 32];
         let mut s = [0u8; 32];
@@ -113,7 +110,8 @@ impl<'a, C: DklsCurve> SignSession<'a, C> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use k256::elliptic_curve::Field;
+    use k256::elliptic_curve::scalar::IsHigh;
+    use k256::elliptic_curve::{Field, PrimeField};
     use k256::Scalar;
     use k256::Secp256k1;
 
@@ -178,7 +176,7 @@ mod tests {
     }
 
     #[test]
-    fn test_sign_session_happy_path() {
+    fn test_sign_session_all_signers_output_identical_low_s_signatures() {
         let threshold = rng::get_rng().random_range(2..=5);
         let offset = rng::get_rng().random_range(0..=5);
         let parameters = Parameters {
@@ -194,12 +192,13 @@ mod tests {
 
         let message_to_sign = tagged_hash(b"test-sign", &[b"Message to sign!"]);
         let (sessions, broadcasts) = run_to_phase3(&parties[..threshold as usize], message_to_sign);
-        let signature = sessions
+        let mut signatures = sessions
             .into_iter()
-            .next()
-            .unwrap()
-            .phase4(&broadcasts, true)
-            .unwrap();
+            .map(|session| session.phase4(&broadcasts).unwrap());
+        let signature = signatures.next().unwrap();
+        assert!(signatures.all(|other| other == signature));
+        let s = Scalar::from_repr(signature.s.into()).unwrap();
+        assert!(!bool::from(s.is_high()));
 
         // Verify the EcdsaSignature fields are populated.
         assert_ne!(signature.r, [0u8; 32]);
@@ -241,7 +240,7 @@ mod tests {
             broadcasts.get_mut(&third).unwrap().nonce_point = point;
             let index = session.party.party_index;
             let abort = session
-                .phase4(&broadcasts, true)
+                .phase4(&broadcasts)
                 .expect_err("nonce mismatch must abort");
             assert_eq!(abort.index, index);
             assert_eq!(abort.kind, AbortKind::Recoverable);

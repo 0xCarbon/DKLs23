@@ -1108,7 +1108,7 @@ impl<C: DklsCurve> Party<C> {
     /// Pass the locally kept nonce point from Phase 3. Key `received` by the
     /// authenticated sender and include the local broadcast under our own index.
     ///
-    /// The first output is the value `s` from the ECDSA signature.
+    /// The first output is the low-s value from the ECDSA signature.
     /// The second output is the recovery id from the ECDSA signature.
     /// Note that the parameter 'v' isn't this value, but it is used to compute it.
     /// To know how to compute it, check the EIP which standardizes the transaction format
@@ -1123,7 +1123,6 @@ impl<C: DklsCurve> Party<C> {
         data: &SignData,
         nonce_point: &C::AffinePoint,
         received: &BTreeMap<PartyIndex, Broadcast3to4<C>>,
-        normalize: bool,
     ) -> Result<(String, u8), Abort> {
         let expected = data.counterparties.len() + 1;
         if received.len() != expected {
@@ -1170,9 +1169,8 @@ impl<C: DklsCurve> Party<C> {
         };
         let mut s = numerator * denominator_inverse;
 
-        // Normalize signature into "low S" form as described in
-        // BIP-0062 Dealing with Malleability: https://github.com/bitcoin/bips/blob/master/bip-0062.mediawiki
-        if normalize && s.is_high().into() {
+        // ePrint 2026/929, step 4c: canonicalize the sign of s.
+        if s.is_high().into() {
             s = -s;
         }
 
@@ -1494,7 +1492,6 @@ mod tests {
             all_data.get(&some_index).unwrap(),
             &nonce_point,
             &broadcast_3to4,
-            true,
         );
         if let Err(abort) = result {
             panic!("Party {} aborted: {:?}", abort.index, abort.description());
@@ -1653,7 +1650,6 @@ mod tests {
             all_data.get(&some_index).unwrap(),
             &nonce_point,
             &broadcast_3to4,
-            false,
         );
         let signature = match result {
             Err(abort) => {
@@ -1686,9 +1682,13 @@ mod tests {
         );
 
         // Now we can find the signature in the usual way.
-        let expected_signature_as_scalar = total_instance_key.invert().unwrap()
+        let mut expected_signature_as_scalar = total_instance_key.invert().unwrap()
             * (hashed_message
                 + (secret_key * Scalar::reduce(&U256::from_be_hex(&expected_x_coord))));
+        let was_high = bool::from(expected_signature_as_scalar.is_high());
+        if was_high {
+            expected_signature_as_scalar = -expected_signature_as_scalar;
+        }
         let expected_signature = hex::encode(expected_signature_as_scalar.to_bytes());
 
         // Calculate the expected recovery id
@@ -1698,7 +1698,7 @@ mod tests {
             [crate::utilities::ID_LEN - 1]
             & 1
             == 1;
-        let expected_rec_id = (is_y_odd as u8) | ((is_x_reduced as u8) << 1);
+        let expected_rec_id = ((is_y_odd ^ was_high) as u8) | ((is_x_reduced as u8) << 1);
 
         // We compare the results.
         assert_eq!(signature.0, expected_signature);
@@ -2028,7 +2028,6 @@ mod tests {
             all_data.get(&some_index).unwrap(),
             &nonce_point,
             &broadcast_3to4,
-            true,
         );
         if let Err(abort) = result {
             panic!("Party {} aborted: {:?}", abort.index, abort.description());
@@ -2070,10 +2069,49 @@ mod tests {
                 )
             })
             .collect();
-        let result = parties[0].sign_phase4(&data, &nonce_point, &received, true);
+        let result = parties[0].sign_phase4(&data, &nonce_point, &received);
         let abort = result.expect_err("zero denominator should return abort");
         assert_eq!(abort.kind, AbortKind::Recoverable);
         assert!(matches!(abort.reason, AbortReason::ZeroDenominator));
+    }
+
+    #[test]
+    fn test_sign_phase4_normalizes_high_s_and_flips_recovery_parity() {
+        let parameters = Parameters {
+            threshold: 2,
+            share_count: 2,
+        };
+        let (parties, _) =
+            re_key::<TestCurve>(&parameters, b"low-s", &Scalar::ONE, None, no_address);
+        let nonce_point = AffinePoint::GENERATOR;
+        // With key and nonce both one, a digest of -1 - r gives s = -1.
+        let r = Scalar::reduce(&nonce_point.x());
+        let high_s = -Scalar::ONE;
+        let message_hash = (high_s - r).to_bytes().into();
+        let received = parties
+            .iter()
+            .map(|party| {
+                (
+                    party.party_index,
+                    Broadcast3to4 {
+                        u: Scalar::ONE,
+                        w: high_s,
+                        nonce_point,
+                    },
+                )
+            })
+            .collect();
+
+        let data = SignData {
+            sign_id: b"low-s".to_vec(),
+            counterparties: vec![parties[1].party_index],
+            message_hash,
+        };
+        let (s, recovery_id) = parties[0]
+            .sign_phase4(&data, &nonce_point, &received)
+            .unwrap();
+        assert_eq!(s, hex::encode(Scalar::ONE.to_bytes()));
+        assert_eq!(recovery_id, 1);
     }
 
     /// Tests that malformed hex inputs are rejected without panicking.
@@ -2682,7 +2720,7 @@ mod tests {
             let party_one = PartyIndex::new(1).unwrap();
             let data = all_data.get(&party_one).unwrap();
             let (signature, _) = parties[0]
-                .sign_phase4(data, &nonce_point, &broadcasts, true)
+                .sign_phase4(data, &nonce_point, &broadcasts)
                 .unwrap();
             let x_coord = hex::encode(nonce_point.x());
             assert!(verify_ecdsa_signature::<TestCurve>(
@@ -2985,7 +3023,7 @@ mod tests {
         let party_one = PartyIndex::new(1).unwrap();
         let data = all_data.get(&party_one).unwrap();
         let (signature, _) = parties[0]
-            .sign_phase4(data, &nonce_point, &broadcasts, true)
+            .sign_phase4(data, &nonce_point, &broadcasts)
             .unwrap();
         assert!(verify_ecdsa_signature::<TestCurve>(
             &data.message_hash,
@@ -3058,12 +3096,8 @@ mod tests {
         let party_one = PartyIndex::new(1).unwrap();
         broadcasts.get_mut(&party_one).unwrap().w += Scalar::ONE;
 
-        let result = parties[0].sign_phase4(
-            all_data.get(&party_one).unwrap(),
-            &nonce_point,
-            &broadcasts,
-            true,
-        );
+        let result =
+            parties[0].sign_phase4(all_data.get(&party_one).unwrap(), &nonce_point, &broadcasts);
         let abort = result.expect_err("tampered broadcast should fail signature validation");
         assert_eq!(abort.kind, AbortKind::Recoverable);
         assert!(matches!(

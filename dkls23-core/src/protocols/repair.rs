@@ -511,7 +511,7 @@ mod tests {
         }
         let signature = sessions
             .remove(0)
-            .phase4(&broadcasts, true)
+            .phase4(&broadcasts)
             .map_err(|a| a.reason)?;
         assert!(verify_ecdsa_signature::<C>(
             &message_hash,

@@ -578,7 +578,6 @@ mod tests {
             all_data.get(&first).unwrap(),
             &nonce_points[0],
             &broadcast_3to4,
-            true,
         )?;
 
         Ok((hex::encode(nonce_points[0].x()), signature))
