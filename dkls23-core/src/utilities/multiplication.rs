@@ -8,11 +8,12 @@
 //! in only two-rounds (see page 8 and Section 5.1) which we adopt here.
 
 use ff::Field;
+use std::fmt;
 use std::marker::PhantomData;
 use subtle::{ConditionallySelectable, ConstantTimeEq};
 
 use crate::utilities::ct;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::curve::DklsCurve;
 use crate::utilities::hashes::{scalar_to_bytes, tagged_hash, tagged_hash_as_scalar, HashOutput};
@@ -40,7 +41,7 @@ pub const L: u8 = 2;
 pub const OT_WIDTH: u8 = 2 * L;
 
 /// Sender's data and methods for the multiplication protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -57,8 +58,14 @@ pub struct MulSender<C: DklsCurve> {
     pub(crate) _curve: PhantomData<C>,
 }
 
+impl<C: DklsCurve> fmt::Debug for MulSender<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MulSender").finish_non_exhaustive()
+    }
+}
+
 /// Receiver's data and methods for the multiplication protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -73,6 +80,12 @@ pub struct MulReceiver<C: DklsCurve> {
     #[zeroize(skip)]
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) _curve: PhantomData<C>,
+}
+
+impl<C: DklsCurve> fmt::Debug for MulReceiver<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MulReceiver").finish_non_exhaustive()
+    }
 }
 
 /// Data transmitted by the sender to the receiver after his phase.
@@ -309,8 +322,8 @@ impl<C: DklsCurve> MulSender<C> {
         // We also set the correlation for the OT protocol.
 
         // There are L pads and L check_values.
-        let mut a_tilde: Vec<C::Scalar> = Vec::with_capacity(L as usize);
-        let mut a_hat: Vec<C::Scalar> = Vec::with_capacity(L as usize);
+        let mut a_tilde = Zeroizing::new(Vec::with_capacity(L as usize));
+        let mut a_hat = Zeroizing::new(Vec::with_capacity(L as usize));
         for _ in 0..L {
             a_tilde.push(<C::Scalar as Field>::random(&mut rng::get_rng()));
             a_hat.push(<C::Scalar as Field>::random(&mut rng::get_rng()));
@@ -326,18 +339,13 @@ impl<C: DklsCurve> MulSender<C> {
         // Now, by DKLs23, we hardcoded l = 1 in DKLs19. At the same time,
         // DKLs23 has its parameter L. To adapt the old protocol, we repeat
         // Step 2 in DKLs19 L times, so in the end we get 2*L correlations.
-        let mut correlation_tilde: Vec<Vec<C::Scalar>> = Vec::with_capacity(L as usize);
-        let mut correlation_hat: Vec<Vec<C::Scalar>> = Vec::with_capacity(L as usize);
-        for i in 0..L {
-            let correlation_tilde_i = vec![a_tilde[i as usize]; BATCH_SIZE as usize];
-            let correlation_hat_i = vec![a_hat[i as usize]; BATCH_SIZE as usize];
-
-            correlation_tilde.push(correlation_tilde_i);
-            correlation_hat.push(correlation_hat_i);
-        }
-
-        // We gather the correlations.
-        let correlations = [correlation_tilde, correlation_hat].concat();
+        let correlations = Zeroizing::new(
+            a_tilde
+                .iter()
+                .chain(a_hat.iter())
+                .map(|&pad| vec![pad; BATCH_SIZE as usize])
+                .collect::<Vec<_>>(),
+        );
 
         // Step 3 - We execute the OT protocol.
 
@@ -359,12 +367,12 @@ impl<C: DklsCurve> MulSender<C> {
             .ote_sender
             .run::<C>(&ote_sid, OT_WIDTH, &correlations, data);
 
-        let ot_outputs: Vec<Vec<C::Scalar>>;
+        let ot_outputs: Zeroizing<Vec<Vec<C::Scalar>>>;
         let vector_of_tau: Vec<Vec<C::Scalar>>; // Used by the receiver to finish the OT protocol.
         let ote_salt: OteNonce; // Likewise.
         match result {
             Ok((out, tau, salt)) => {
-                (ot_outputs, vector_of_tau, ote_salt) = (out, tau, salt);
+                (ot_outputs, vector_of_tau, ote_salt) = (Zeroizing::new(out), tau, salt);
             }
             Err(error) => {
                 return Err(ErrorMul::new(&format!(

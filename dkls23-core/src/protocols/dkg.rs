@@ -52,12 +52,14 @@
 //! orchestration. [`crate::DkgSession`] remains the preferred high-level API.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use ff::Field;
 use group::Curve as GroupCurve;
 use group::CurveAffine;
 
 use rand::RngExt;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::curve::DklsCurve;
 use crate::protocols::derivation::{ChainCode, DerivData, CHAIN_CODE_LEN};
@@ -128,20 +130,34 @@ pub struct TransmitInitZeroSharePhase3to4 {
 /// Keep - Initialization of zero shares protocol.
 ///
 /// The message is produced during Phase 2 and used in Phase 3.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepInitZeroSharePhase2to3 {
     pub seed: zero_shares::Seed,
     pub salt: Vec<u8>,
 }
 
+impl fmt::Debug for KeepInitZeroSharePhase2to3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepInitZeroSharePhase2to3")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Keep - Initialization of zero shares protocol.
 ///
 /// The message is produced during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepInitZeroSharePhase3to4 {
     pub seed: zero_shares::Seed,
+}
+
+impl fmt::Debug for KeepInitZeroSharePhase3to4 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepInitZeroSharePhase3to4")
+            .finish_non_exhaustive()
+    }
 }
 
 // INITIALIZING TWO-PARTY MULTIPLICATION PROTOCOL.
@@ -171,7 +187,7 @@ pub struct TransmitInitMulPhase3to4<C: DklsCurve> {
 /// Keep - Initialization of multiplication protocol.
 ///
 /// The message is produced during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -187,6 +203,13 @@ pub struct KeepInitMulPhase3to4<C: DklsCurve> {
     pub ot_receiver: ot::base::OTReceiver,
     pub correlation: Vec<bool>,
     pub vec_r: Vec<C::Scalar>,
+}
+
+impl<C: DklsCurve> fmt::Debug for KeepInitMulPhase3to4<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepInitMulPhase3to4")
+            .finish_non_exhaustive()
+    }
 }
 
 // INITIALIZING KEY DERIVATION (VIA BIP-32).

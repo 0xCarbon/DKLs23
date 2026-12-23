@@ -84,6 +84,7 @@
 //! hence we only need to keep a unique instance of it.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use ff::Field;
 
@@ -98,7 +99,7 @@ use crate::utilities::oracle_tags::{
 use crate::utilities::ot;
 use crate::utilities::rng;
 use crate::utilities::zero_shares::{self, ZeroShare};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::protocols::derivation::DerivData;
 use crate::protocols::dkg::{
@@ -159,20 +160,34 @@ pub struct TransmitRefreshPhase3to4 {
 /// Keep - (Faster) Refresh.
 ///
 /// The message is produced during Phase 2 and used in Phase 3.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepRefreshPhase2to3 {
     pub seed: zero_shares::Seed,
     pub salt: Vec<u8>,
 }
 
+impl fmt::Debug for KeepRefreshPhase2to3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepRefreshPhase2to3")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Keep - (Faster) Refresh.
 ///
 /// The message is produced during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepRefreshPhase3to4 {
     pub seed: zero_shares::Seed,
+}
+
+impl fmt::Debug for KeepRefreshPhase3to4 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepRefreshPhase3to4")
+            .finish_non_exhaustive()
+    }
 }
 
 // MessageTag implementations.

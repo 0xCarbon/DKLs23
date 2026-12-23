@@ -20,6 +20,7 @@ use elliptic_curve::ops::Reduce;
 use ff::PrimeField;
 use group::Curve;
 use group::CurveAffine;
+use std::fmt;
 use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::curve::DklsCurve;
@@ -60,7 +61,7 @@ impl ErrorDeriv {
 /// if someone wants to retrieve the full extended public key
 /// as in BIP-32. The only field missing is the one for the
 /// network, but it can be easily inferred from context.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -83,6 +84,12 @@ pub struct DerivData<C: DklsCurve> {
     pub pk: C::AffinePoint,
     /// Extra entropy given by BIP-32.
     pub chain_code: ChainCode,
+}
+
+impl<C: DklsCurve> fmt::Debug for DerivData<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("DerivData").finish_non_exhaustive()
+    }
 }
 
 /// Maximum depth.

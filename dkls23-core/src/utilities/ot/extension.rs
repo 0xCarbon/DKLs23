@@ -44,7 +44,7 @@ use serde::{Deserializer, Serializer};
 use subtle::{ConditionallySelectable, ConstantTimeEq};
 
 use crate::utilities::ct;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::curve::DklsCurve;
 use crate::{RAW_SECURITY, STAT_SECURITY};
@@ -347,47 +347,31 @@ impl OTESender {
 
         // Step 2 - Extend the seed with the pseudorandom generator (PRG).
         // The PRG will be implemented via hash functions.
-        let mut extended_seeds: Vec<PRGOutput> = Vec::with_capacity(KAPPA as usize);
-        for i in 0..KAPPA {
-            let mut prg: Vec<u8> = Vec::with_capacity((EXTENDED_BATCH_SIZE / 8) as usize); //It may use more capacity.
-
-            // The PRG will given by concatenating "chunks" of hash outputs.
-            // The reason for this is that we need more than 256 bits.
-            let mut count = 0u16;
-            while prg.len() < (EXTENDED_BATCH_SIZE / 8) as usize {
-                let i_bytes = i.to_be_bytes();
+        let mut extended_seeds = Zeroizing::new(vec![[0; PRG_DATA_SIZE]; KAPPA as usize]);
+        for (i, prg_output) in (0..KAPPA).zip(extended_seeds.iter_mut()) {
+            let i_bytes = i.to_be_bytes();
+            for (count, output_chunk) in
+                (0u16..).zip(prg_output.chunks_mut(crate::SECURITY as usize))
+            {
                 let count_bytes = count.to_be_bytes();
-                count += 1;
-                let chunk = tagged_hash(
+                let chunk = Zeroizing::new(tagged_hash(
                     TAG_OTE_PRG,
                     &[session_id, &i_bytes, &count_bytes, &self.seeds[i as usize]],
-                );
-
-                prg.extend_from_slice(&chunk);
+                ));
+                output_chunk.copy_from_slice(&chunk[..output_chunk.len()]);
             }
-
-            // We remove extra bytes
-            let mut prg_output = [0; (EXTENDED_BATCH_SIZE / 8) as usize];
-            prg_output.clone_from_slice(&prg[0..(EXTENDED_BATCH_SIZE / 8) as usize]);
-
-            extended_seeds.push(prg_output);
         }
 
         // Step 3 - No action for the sender.
 
         // Step 4 - Compute the q from Fig. 10 in KOS.
         // It is computed with the matrix u sent by the receiver.
-        let mut q: Vec<PRGOutput> = Vec::with_capacity(KAPPA as usize);
-        for i in 0..KAPPA {
-            let mut q_i = [0; (EXTENDED_BATCH_SIZE / 8) as usize];
-            for j in 0..EXTENDED_BATCH_SIZE / 8 {
-                q_i[j as usize] = u8::conditional_select(
-                    &0,
-                    &data.u[i as usize][j as usize],
-                    ct::choice(self.correlation[i as usize]),
-                ) ^ extended_seeds[i as usize][j as usize];
+        let mut q = Zeroizing::new(vec![[0; PRG_DATA_SIZE]; KAPPA as usize]);
+        for (i, row) in q.iter_mut().enumerate() {
+            for (j, byte) in row.iter_mut().enumerate() {
+                *byte = u8::conditional_select(&0, &data.u[i][j], ct::choice(self.correlation[i]))
+                    ^ extended_seeds[i][j];
             }
-            q.push(q_i);
         }
 
         // CONSISTENCY CHECK
@@ -435,7 +419,7 @@ impl OTESender {
         // TRANSPOSE AND RANDOMIZE
 
         // Step 1 - We compute the transpose of q and take the first BATCH_SIZE rows.
-        let transposed_q = cut_and_transpose(&q)?;
+        let transposed_q = Zeroizing::new(cut_and_transpose(&q)?);
 
         // Step 2 - No action for the sender.
 
@@ -452,7 +436,7 @@ impl OTESender {
 
         // For convenience, we write the correlation in "compressed form" as an array of u8.
         // We interpreted the correlation as a little-endian representation of a number.
-        let mut compressed_correlation: Vec<u8> = Vec::with_capacity((KAPPA / 8) as usize);
+        let mut compressed_correlation = Zeroizing::new(Vec::with_capacity((KAPPA / 8) as usize));
         for i in 0..KAPPA / 8 {
             compressed_correlation.push(
                 u8::from(self.correlation[(i * 8) as usize])
@@ -467,13 +451,14 @@ impl OTESender {
         }
 
         let mut vector_of_v0: Vec<Vec<C::Scalar>> = Vec::with_capacity(ot_width as usize);
-        let mut vector_of_v1: Vec<Vec<C::Scalar>> = Vec::with_capacity(ot_width as usize);
+        let mut vector_of_v1 = Zeroizing::new(Vec::with_capacity(ot_width as usize));
         for iteration in 0..ot_width {
             let mut v0: Vec<C::Scalar> = Vec::with_capacity(BATCH_SIZE as usize);
             let mut v1: Vec<C::Scalar> = Vec::with_capacity(BATCH_SIZE as usize);
             for j in 0..BATCH_SIZE {
                 // For v1, we compute transposed_q[j] ^ correlation.
-                let mut transposed_qj_plus_correlation = [0u8; (KAPPA / 8) as usize];
+                let mut transposed_qj_plus_correlation =
+                    Zeroizing::new([0u8; (KAPPA / 8) as usize]);
                 for i in 0..KAPPA / 8 {
                     transposed_qj_plus_correlation[i as usize] =
                         transposed_q[j as usize][i as usize] ^ compressed_correlation[i as usize];
@@ -499,7 +484,7 @@ impl OTESender {
                         &salt,
                         &j_bytes,
                         &iteration_bytes,
-                        &transposed_qj_plus_correlation,
+                        transposed_qj_plus_correlation.as_slice(),
                     ],
                 ));
             }
