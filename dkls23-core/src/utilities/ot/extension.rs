@@ -44,7 +44,7 @@ use serde::{Deserializer, Serializer};
 use subtle::{ConditionallySelectable, ConstantTimeEq};
 
 use crate::utilities::ct;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::curve::DklsCurve;
 use crate::{RAW_SECURITY, STAT_SECURITY};
@@ -56,6 +56,7 @@ use crate::utilities::rng;
 
 use crate::utilities::ot::base::{OTReceiver, OTSender, Seed};
 use crate::utilities::ot::ErrorOT;
+use std::fmt;
 
 // CONSTANTS
 // You should not change these numbers!
@@ -71,20 +72,27 @@ pub const KAPPA: u16 = RAW_SECURITY;
 /// It has to divide [`BATCH_SIZE`]!
 const BASE_SECURITY: u16 = 128;
 pub const OT_SECURITY: u16 = BASE_SECURITY + STAT_SECURITY;
-/// The extension execute this number of OT's.
+/// Number of OTs executed by the extension for the [multiplication protocol](super::super::multiplication).
 ///
-/// This particular number is the one used in the [multiplication protocol](super::super::multiplication).
-pub const BATCH_SIZE: u16 = RAW_SECURITY + 2 * STAT_SECURITY;
+/// [ePrint 2026/976](https://eprint.iacr.org/2026/976), Claim 5.7 (Variant III),
+/// requires `m >= log2(q) + 7s + 2log2(s+1) + 2s*log2(e*m/s)`. For
+/// `log2(q) = 256` and `s = 80`, the minimum is 1775. Round up to nine
+/// 208-bit blocks for the consistency check.
+pub const BATCH_SIZE: u16 = 9 * OT_SECURITY;
+const _: () = assert!(BATCH_SIZE.is_multiple_of(OT_SECURITY));
+const _: () = assert!(OT_SECURITY.is_multiple_of(8));
+
 /// Constant `l'` as in Fig. 10 of `KOS`.
 pub const EXTENDED_BATCH_SIZE: u16 = BATCH_SIZE + OT_SECURITY;
+const OT_BLOCK_COUNT: u16 = BATCH_SIZE / OT_SECURITY;
+const FIELD_ELEMENT_SIZE: usize = (OT_SECURITY / 8) as usize;
+const PRG_DATA_SIZE: usize = (EXTENDED_BATCH_SIZE / 8) as usize;
 
 /// Output of pseudo-random generator.
-pub type PRGOutput = [u8; (EXTENDED_BATCH_SIZE / 8) as usize];
+pub type PRGOutput = [u8; PRG_DATA_SIZE];
 /// Encodes an element in the field of 2^`OT_SECURITY` elements.
-pub type FieldElement = [u8; (OT_SECURITY / 8) as usize];
+pub type FieldElement = [u8; FIELD_ELEMENT_SIZE];
 
-#[cfg(feature = "serde")]
-const PRG_DATA_SIZE: usize = 78;
 #[cfg(feature = "serde")]
 pub fn serialize_vec_prg<S>(data: &[[u8; PRG_DATA_SIZE]], serializer: S) -> Result<S::Ok, S::Error>
 where
@@ -120,19 +128,38 @@ where
 }
 
 /// Sender's data and methods for the OTE protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OTESender {
     pub correlation: Vec<bool>, // We will deal with bits separately
     pub seeds: Vec<HashOutput>,
 }
 
+// The correlation Delta and the seeds are long-term secrets.
+impl fmt::Debug for OTESender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OTESender")
+            .field("correlation", &format_args!("<redacted>"))
+            .field("seeds", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
 /// Receiver's data and methods for the OTE protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OTEReceiver {
     pub seeds0: Vec<HashOutput>,
     pub seeds1: Vec<HashOutput>,
+}
+
+impl fmt::Debug for OTEReceiver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OTEReceiver")
+            .field("seeds0", &format_args!("<redacted>"))
+            .field("seeds1", &format_args!("<redacted>"))
+            .finish()
+    }
 }
 
 /// Length of the fresh values each side contributes to one extension.
@@ -149,6 +176,37 @@ pub type OteNonce = [u8; OTE_NONCE_LEN];
 /// pads are fresh in every execution even if the caller repeats a session id.
 fn extension_session_id(session_id: &[u8], receiver_nonce: &OteNonce) -> HashOutput {
     tagged_hash(TAG_OTE_SESSION, &[session_id, receiver_nonce])
+}
+
+// Fiat–Shamir challenges for KOS Fig. 10 bind the matrix u and the block index.
+fn consistency_challenges(
+    session_id: &[u8],
+    u: &[PRGOutput],
+) -> [FieldElement; OT_BLOCK_COUNT as usize] {
+    let msg = u.concat();
+    let mut challenges = [[0; FIELD_ELEMENT_SIZE]; OT_BLOCK_COUNT as usize];
+    for (block, challenge) in (0..OT_BLOCK_COUNT).zip(&mut challenges) {
+        let hash = tagged_hash(TAG_OTE_CHI, &[session_id, &block.to_be_bytes(), &msg]);
+        challenge.copy_from_slice(&hash[..FIELD_ELEMENT_SIZE]);
+    }
+    challenges
+}
+
+// Sum the challenged blocks in the binary field, with coefficient one for the trailing block.
+fn consistency_sum(
+    row: &PRGOutput,
+    challenges: &[FieldElement; OT_BLOCK_COUNT as usize],
+) -> Result<FieldElement, ErrorOT> {
+    let (batch, trailing) = row.split_at((BATCH_SIZE / 8) as usize);
+    let mut sum = [0; FIELD_ELEMENT_SIZE];
+    sum.copy_from_slice(trailing);
+    for (block, challenge) in batch.chunks_exact(FIELD_ELEMENT_SIZE).zip(challenges) {
+        let product = field_mul(block, challenge)?;
+        for (byte, product_byte) in sum.iter_mut().zip(product) {
+            *byte ^= product_byte;
+        }
+    }
+    Ok(sum)
 }
 
 /// Data transmitted by the receiver to the sender after his first phase.
@@ -309,97 +367,46 @@ impl OTESender {
 
         // Step 2 - Extend the seed with the pseudorandom generator (PRG).
         // The PRG will be implemented via hash functions.
-        let mut extended_seeds: Vec<PRGOutput> = Vec::with_capacity(KAPPA as usize);
-        for i in 0..KAPPA {
-            let mut prg: Vec<u8> = Vec::with_capacity((EXTENDED_BATCH_SIZE / 8) as usize); //It may use more capacity.
-
-            // The PRG will given by concatenating "chunks" of hash outputs.
-            // The reason for this is that we need more than 256 bits.
-            let mut count = 0u16;
-            while prg.len() < (EXTENDED_BATCH_SIZE / 8) as usize {
-                let i_bytes = i.to_be_bytes();
+        let mut extended_seeds = Zeroizing::new(vec![[0; PRG_DATA_SIZE]; KAPPA as usize]);
+        for (i, prg_output) in (0..KAPPA).zip(extended_seeds.iter_mut()) {
+            let i_bytes = i.to_be_bytes();
+            for (count, output_chunk) in
+                (0u16..).zip(prg_output.chunks_mut(crate::SECURITY as usize))
+            {
                 let count_bytes = count.to_be_bytes();
-                count += 1;
-                let chunk = tagged_hash(
+                let chunk = Zeroizing::new(tagged_hash(
                     TAG_OTE_PRG,
                     &[session_id, &i_bytes, &count_bytes, &self.seeds[i as usize]],
-                );
-
-                prg.extend_from_slice(&chunk);
+                ));
+                output_chunk.copy_from_slice(&chunk[..output_chunk.len()]);
             }
-
-            // We remove extra bytes
-            let mut prg_output = [0; (EXTENDED_BATCH_SIZE / 8) as usize];
-            prg_output.clone_from_slice(&prg[0..(EXTENDED_BATCH_SIZE / 8) as usize]);
-
-            extended_seeds.push(prg_output);
         }
 
         // Step 3 - No action for the sender.
 
         // Step 4 - Compute the q from Fig. 10 in KOS.
         // It is computed with the matrix u sent by the receiver.
-        let mut q: Vec<PRGOutput> = Vec::with_capacity(KAPPA as usize);
-        for i in 0..KAPPA {
-            let mut q_i = [0; (EXTENDED_BATCH_SIZE / 8) as usize];
-            for j in 0..EXTENDED_BATCH_SIZE / 8 {
-                q_i[j as usize] = u8::conditional_select(
-                    &0,
-                    &data.u[i as usize][j as usize],
-                    ct::choice(self.correlation[i as usize]),
-                ) ^ extended_seeds[i as usize][j as usize];
+        let mut q = Zeroizing::new(vec![[0; PRG_DATA_SIZE]; KAPPA as usize]);
+        for (i, row) in q.iter_mut().enumerate() {
+            for (j, byte) in row.iter_mut().enumerate() {
+                *byte = u8::conditional_select(&0, &data.u[i][j], ct::choice(self.correlation[i]))
+                    ^ extended_seeds[i][j];
             }
-            q.push(q_i);
         }
 
         // CONSISTENCY CHECK
 
-        // Step 1 - At this point, the sender would sample some random values to the receiver.
-        // In order to reduce the round count, we adopt DKLs23 suggestion on page 30 and
-        // modify this step via the Fiat-Shamir heuristic. Hence, this random value will not
-        // be random but it will come from the data that the receiver has to transmit to
-        // to the sender. In this case, we will simply hash the matrix u.
-
-        // The constant m in KOS Fig. 10 is BATCH_SIZE/OT_SECURITY = 2. Thus, we need two
-        // pseudorandom numbers chi1 and chi2. They have OT_SECURITY = 208 bits.
-        // We can generate them with a hash.
-
-        // We concatenate the rows of the matrix u.
-        let msg = data.u.concat();
-
-        // We apply the hash and remove extra bytes.
-        let mut chi1 = [0u8; (OT_SECURITY / 8) as usize];
-        let mut chi2 = [0u8; (OT_SECURITY / 8) as usize];
-        chi1.clone_from_slice(
-            &tagged_hash(TAG_OTE_CHI, &[session_id, b"chi1", &msg])[0..(OT_SECURITY / 8) as usize],
-        );
-        chi2.clone_from_slice(
-            &tagged_hash(TAG_OTE_CHI, &[session_id, b"chi2", &msg])[0..(OT_SECURITY / 8) as usize],
-        );
+        // Step 1 - Derive one challenge per batch block from u.
+        let challenges = consistency_challenges(session_id, &data.u);
 
         // Step 2 - No action for the sender.
 
         // Step 3 - Verify the values sent by the receiver against our data.
         // We start by computing the verifying vector q (as in KOS, Fig. 10).
-        let mut verify_q: Vec<FieldElement> = Vec::with_capacity(KAPPA as usize);
-        for i in 0..KAPPA {
-            // The summation sign on the protocol is just the sum of the following two terms:
-            let prod_qi_1 = field_mul(&q[i as usize][0..(OT_SECURITY / 8) as usize], &chi1)?;
-            let prod_qi_2 = field_mul(
-                &q[i as usize][((OT_SECURITY / 8) as usize)..((2 * OT_SECURITY / 8) as usize)],
-                &chi2,
-            )?;
-
-            //We sum the terms to get q_i.
-            let mut verify_qi = [0u8; (OT_SECURITY / 8) as usize];
-            for k in 0..OT_SECURITY / 8 {
-                verify_qi[k as usize] = prod_qi_1[k as usize]
-                    ^ prod_qi_2[k as usize]
-                    ^ q[i as usize][((2 * OT_SECURITY / 8) + k) as usize];
-            }
-
-            verify_q.push(verify_qi);
-        }
+        let verify_q = q
+            .iter()
+            .map(|row| consistency_sum(row, &challenges))
+            .collect::<Result<Vec<_>, _>>()?;
 
         // We compute the same thing with the receiver's information.
         let mut verify_sender: Vec<FieldElement> = Vec::with_capacity(KAPPA as usize);
@@ -432,7 +439,7 @@ impl OTESender {
         // TRANSPOSE AND RANDOMIZE
 
         // Step 1 - We compute the transpose of q and take the first BATCH_SIZE rows.
-        let transposed_q = cut_and_transpose(&q)?;
+        let transposed_q = Zeroizing::new(cut_and_transpose(&q)?);
 
         // Step 2 - No action for the sender.
 
@@ -449,7 +456,7 @@ impl OTESender {
 
         // For convenience, we write the correlation in "compressed form" as an array of u8.
         // We interpreted the correlation as a little-endian representation of a number.
-        let mut compressed_correlation: Vec<u8> = Vec::with_capacity((KAPPA / 8) as usize);
+        let mut compressed_correlation = Zeroizing::new(Vec::with_capacity((KAPPA / 8) as usize));
         for i in 0..KAPPA / 8 {
             compressed_correlation.push(
                 u8::from(self.correlation[(i * 8) as usize])
@@ -464,13 +471,14 @@ impl OTESender {
         }
 
         let mut vector_of_v0: Vec<Vec<C::Scalar>> = Vec::with_capacity(ot_width as usize);
-        let mut vector_of_v1: Vec<Vec<C::Scalar>> = Vec::with_capacity(ot_width as usize);
+        let mut vector_of_v1 = Zeroizing::new(Vec::with_capacity(ot_width as usize));
         for iteration in 0..ot_width {
             let mut v0: Vec<C::Scalar> = Vec::with_capacity(BATCH_SIZE as usize);
             let mut v1: Vec<C::Scalar> = Vec::with_capacity(BATCH_SIZE as usize);
             for j in 0..BATCH_SIZE {
                 // For v1, we compute transposed_q[j] ^ correlation.
-                let mut transposed_qj_plus_correlation = [0u8; (KAPPA / 8) as usize];
+                let mut transposed_qj_plus_correlation =
+                    Zeroizing::new([0u8; (KAPPA / 8) as usize]);
                 for i in 0..KAPPA / 8 {
                     transposed_qj_plus_correlation[i as usize] =
                         transposed_q[j as usize][i as usize] ^ compressed_correlation[i as usize];
@@ -496,7 +504,7 @@ impl OTESender {
                         &salt,
                         &j_bytes,
                         &iteration_bytes,
-                        &transposed_qj_plus_correlation,
+                        transposed_qj_plus_correlation.as_slice(),
                     ],
                 ));
             }
@@ -649,19 +657,16 @@ impl OTEReceiver {
 
         // For convenience, we also keep the choice bits in "compressed form" as an array of u8.
         // We interpreted extended_choice_bits as a little-endian representation of a number.
-        let mut compressed_extended_bits: Vec<u8> =
-            Vec::with_capacity((EXTENDED_BATCH_SIZE / 8) as usize);
+        let mut compressed_extended_bits = [0; PRG_DATA_SIZE];
         for i in 0..EXTENDED_BATCH_SIZE / 8 {
-            compressed_extended_bits.push(
-                u8::from(extended_choice_bits[(i * 8) as usize])
-                    | (u8::from(extended_choice_bits[(i * 8 + 1) as usize]) << 1)
-                    | (u8::from(extended_choice_bits[(i * 8 + 2) as usize]) << 2)
-                    | (u8::from(extended_choice_bits[(i * 8 + 3) as usize]) << 3)
-                    | (u8::from(extended_choice_bits[(i * 8 + 4) as usize]) << 4)
-                    | (u8::from(extended_choice_bits[(i * 8 + 5) as usize]) << 5)
-                    | (u8::from(extended_choice_bits[(i * 8 + 6) as usize]) << 6)
-                    | (u8::from(extended_choice_bits[(i * 8 + 7) as usize]) << 7),
-            );
+            compressed_extended_bits[i as usize] = u8::from(extended_choice_bits[(i * 8) as usize])
+                | (u8::from(extended_choice_bits[(i * 8 + 1) as usize]) << 1)
+                | (u8::from(extended_choice_bits[(i * 8 + 2) as usize]) << 2)
+                | (u8::from(extended_choice_bits[(i * 8 + 3) as usize]) << 3)
+                | (u8::from(extended_choice_bits[(i * 8 + 4) as usize]) << 4)
+                | (u8::from(extended_choice_bits[(i * 8 + 5) as usize]) << 5)
+                | (u8::from(extended_choice_bits[(i * 8 + 6) as usize]) << 6)
+                | (u8::from(extended_choice_bits[(i * 8 + 7) as usize]) << 7);
         }
 
         // Step 2 - Extend the seeds with the pseudorandom generator (PRG).
@@ -719,72 +724,15 @@ impl OTEReceiver {
 
         // CONSISTENCY CHECK
 
-        // Step 1 - At this point, the sender would sample some random values to the receiver.
-        // In order to reduce the round count, we adopt DKLs23 suggestion on page 30 and
-        // modify this step via the Fiat-Shamir heuristic. Hence, this random value will not
-        // be random but it will come from the data that the receiver has to transmit to
-        // to the sender. In this case, we will simply hash the matrix u.
-
-        // The constant m in KOS Fig. 10 is BATCH_SIZE/OT_SECURITY = 2. Thus, we need two
-        // pseudorandom numbers chi1 and chi2. They have OT_SECURITY = 208 bits.
-        // We can generate them with a hash.
-
-        // We concatenate the rows of the matrix u.
-        let msg = u.concat();
-
-        // We apply the hash and remove extra bytes.
-        let mut chi1 = [0u8; (OT_SECURITY / 8) as usize];
-        let mut chi2 = [0u8; (OT_SECURITY / 8) as usize];
-        chi1.clone_from_slice(
-            &tagged_hash(TAG_OTE_CHI, &[session_id, b"chi1", &msg])[0..(OT_SECURITY / 8) as usize],
-        );
-        chi2.clone_from_slice(
-            &tagged_hash(TAG_OTE_CHI, &[session_id, b"chi2", &msg])[0..(OT_SECURITY / 8) as usize],
-        );
+        // Step 1 - Derive the same batch block challenges as the sender.
+        let challenges = consistency_challenges(session_id, &u);
 
         // Step 2 - We compute the verification values to the sender.
-        // The summation sign on the protocol is just the sum of the following two terms:
-        let prod_x_1 = field_mul(
-            &compressed_extended_bits[0..(OT_SECURITY / 8) as usize],
-            &chi1,
-        )?;
-        let prod_x_2 = field_mul(
-            &compressed_extended_bits
-                [((OT_SECURITY / 8) as usize)..((2 * OT_SECURITY / 8) as usize)],
-            &chi2,
-        )?;
-
-        // We sum the terms to get x.
-        let mut verify_x = [0u8; (OT_SECURITY / 8) as usize];
-        for k in 0..OT_SECURITY / 8 {
-            verify_x[k as usize] = prod_x_1[k as usize]
-                ^ prod_x_2[k as usize]
-                ^ compressed_extended_bits[((2 * OT_SECURITY / 8) + k) as usize];
-        }
-
-        let mut verify_t: Vec<FieldElement> = Vec::with_capacity(KAPPA as usize);
-        for i in 0..KAPPA {
-            // The summation sign on the protocol is just the sum of the following two terms:
-            let prod_ti_1 = field_mul(
-                &extended_seeds0[i as usize][0..(OT_SECURITY / 8) as usize],
-                &chi1,
-            )?;
-            let prod_ti_2 = field_mul(
-                &extended_seeds0[i as usize]
-                    [((OT_SECURITY / 8) as usize)..((2 * OT_SECURITY / 8) as usize)],
-                &chi2,
-            )?;
-
-            //We sum the terms to get t_i.
-            let mut verify_ti = [0u8; (OT_SECURITY / 8) as usize];
-            for k in 0..OT_SECURITY / 8 {
-                verify_ti[k as usize] = prod_ti_1[k as usize]
-                    ^ prod_ti_2[k as usize]
-                    ^ extended_seeds0[i as usize][((2 * OT_SECURITY / 8) + k) as usize];
-            }
-
-            verify_t.push(verify_ti);
-        }
+        let verify_x = consistency_sum(&compressed_extended_bits, &challenges)?;
+        let verify_t = extended_seeds0
+            .iter()
+            .map(|row| consistency_sum(row, &challenges))
+            .collect::<Result<Vec<_>, _>>()?;
 
         // Step 3 - No action for the receiver.
 
@@ -1084,6 +1032,46 @@ mod tests {
     type TestCurve = Secp256k1;
     type Scalar = <TestCurve as CurveArithmetic>::Scalar;
 
+    #[test]
+    fn test_ote_debug_redacts_secrets() {
+        let seed = [7u8; 32];
+        let sender = OTESender {
+            correlation: vec![true; 3],
+            seeds: vec![seed],
+        };
+        let receiver = OTEReceiver {
+            seeds0: vec![seed],
+            seeds1: vec![[9; 32]],
+        };
+        let sender_debug = format!("{sender:?}");
+        let receiver_debug = format!("{receiver:#?}");
+        assert_eq!(
+            sender_debug,
+            "OTESender { correlation: <redacted>, seeds: <redacted> }"
+        );
+        assert!(receiver_debug.contains("<redacted>"));
+        for debug in [&sender_debug, &receiver_debug] {
+            assert!(!debug.contains("true") && !debug.contains('7') && !debug.contains('9'));
+        }
+    }
+
+    #[test]
+    fn test_batch_size_meets_variant_iii_bound() {
+        let meets_bound = |count: u16, statistical_security: u16| {
+            let m = f64::from(count);
+            let s = f64::from(statistical_security);
+            let log_q = f64::from(RAW_SECURITY);
+            m >= log_q
+                + 7.0 * s
+                + 2.0 * (s + 1.0).log2()
+                + 2.0 * s * (std::f64::consts::E * m / s).log2()
+        };
+        let minimum = |s| (1..=BATCH_SIZE).find(|&m| meets_bound(m, s));
+        assert_eq!(minimum(60), Some(1408));
+        assert_eq!(minimum(80), Some(1775));
+        assert!(meets_bound(BATCH_SIZE, STAT_SECURITY));
+    }
+
     /// The base OT batch must hold exactly `KAPPA` instances on both sides.
     #[test]
     fn test_init_phase2_rejects_wrong_batch_size() {
@@ -1172,6 +1160,33 @@ mod tests {
             .expect("OTE receiver phase1 should succeed");
 
         (ote_sender, sender_input_correlations, data_to_sender)
+    }
+
+    #[test]
+    fn test_consistency_check_rejects_tampering_in_every_block() {
+        let session_id = rng::get_rng().random::<[u8; crate::utilities::ID_LEN]>();
+        let (sender, correlations, data) = prepare_ote_sender_inputs(&session_id, 1);
+        sender
+            .run::<TestCurve>(&session_id, 1, &correlations, &data)
+            .expect("honest OT message should succeed");
+
+        let row = sender
+            .correlation
+            .iter()
+            .position(|&bit| bit)
+            .expect("a row with a set correlation bit");
+        for block in 0..=OT_BLOCK_COUNT {
+            let mut tampered = data.clone();
+            tampered.u[row][block as usize * FIELD_ELEMENT_SIZE] ^= 1;
+            let error = sender
+                .run::<TestCurve>(&session_id, 1, &correlations, &tampered)
+                .expect_err("tampered OT message should fail");
+            assert!(
+                error.description.contains("Consistency check failed"),
+                "block {block}: {}",
+                error.description
+            );
+        }
     }
 
     /// Tests if [`field_mul`] is correctly computing

@@ -52,12 +52,14 @@
 //! orchestration. [`crate::DkgSession`] remains the preferred high-level API.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use ff::Field;
 use group::Curve as GroupCurve;
 use group::CurveAffine;
 
 use rand::RngExt;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::curve::DklsCurve;
 use crate::protocols::derivation::{ChainCode, DerivData, CHAIN_CODE_LEN};
@@ -117,7 +119,7 @@ pub struct TransmitInitZeroSharePhase2to4 {
 /// Transmit - Initialization of zero shares protocol.
 ///
 /// The message is produced/sent during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransmitInitZeroSharePhase3to4 {
     pub parties: PartiesMessage,
@@ -125,23 +127,47 @@ pub struct TransmitInitZeroSharePhase3to4 {
     pub salt: Vec<u8>,
 }
 
+impl fmt::Debug for TransmitInitZeroSharePhase3to4 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransmitInitZeroSharePhase3to4")
+            .field("parties", &self.parties)
+            .field("seed", &format_args!("<redacted>"))
+            .field("salt", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
 /// Keep - Initialization of zero shares protocol.
 ///
 /// The message is produced during Phase 2 and used in Phase 3.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepInitZeroSharePhase2to3 {
     pub seed: zero_shares::Seed,
     pub salt: Vec<u8>,
 }
 
+impl fmt::Debug for KeepInitZeroSharePhase2to3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepInitZeroSharePhase2to3")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Keep - Initialization of zero shares protocol.
 ///
 /// The message is produced during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepInitZeroSharePhase3to4 {
     pub seed: zero_shares::Seed,
+}
+
+impl fmt::Debug for KeepInitZeroSharePhase3to4 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepInitZeroSharePhase3to4")
+            .finish_non_exhaustive()
+    }
 }
 
 // INITIALIZING TWO-PARTY MULTIPLICATION PROTOCOL.
@@ -149,7 +175,7 @@ pub struct KeepInitZeroSharePhase3to4 {
 /// Transmit - Initialization of multiplication protocol.
 ///
 /// The message is produced/sent during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -168,10 +194,22 @@ pub struct TransmitInitMulPhase3to4<C: DklsCurve> {
     pub seed: ot::base::Seed,
 }
 
+// Prints the parties only: the nonce and the seed are redacted, the proofs
+// left out.
+impl<C: DklsCurve> fmt::Debug for TransmitInitMulPhase3to4<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransmitInitMulPhase3to4")
+            .field("parties", &self.parties)
+            .field("nonce", &format_args!("<redacted>"))
+            .field("seed", &format_args!("<redacted>"))
+            .finish_non_exhaustive()
+    }
+}
+
 /// Keep - Initialization of multiplication protocol.
 ///
 /// The message is produced during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -187,6 +225,13 @@ pub struct KeepInitMulPhase3to4<C: DklsCurve> {
     pub ot_receiver: ot::base::OTReceiver,
     pub correlation: Vec<bool>,
     pub vec_r: Vec<C::Scalar>,
+}
+
+impl<C: DklsCurve> fmt::Debug for KeepInitMulPhase3to4<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepInitMulPhase3to4")
+            .finish_non_exhaustive()
+    }
 }
 
 // INITIALIZING KEY DERIVATION (VIA BIP-32).
@@ -215,11 +260,20 @@ pub struct BroadcastDerivationPhase3to4 {
 /// Unique keep - Initialization for key derivation.
 ///
 /// The message is produced during Phase 2 and used in Phase 3.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct UniqueKeepDerivationPhase2to3 {
     pub aux_chain_code: ChainCode,
     pub cc_salt: Vec<u8>,
+}
+
+impl fmt::Debug for UniqueKeepDerivationPhase2to3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("UniqueKeepDerivationPhase2to3")
+            .field("aux_chain_code", &format_args!("<redacted>"))
+            .field("cc_salt", &format_args!("<redacted>"))
+            .finish()
+    }
 }
 
 // MessageTag implementations.
@@ -1186,6 +1240,55 @@ mod tests {
     use rand::RngExt;
 
     type TestCurve = k256::Secp256k1;
+
+    #[test]
+    fn test_seed_messages_debug_redacts_secrets() {
+        let parties = PartiesMessage {
+            sender: PartyIndex::new(1).unwrap(),
+            receiver: PartyIndex::new(2).unwrap(),
+        };
+        let parties_debug = format!("{parties:?}");
+        let zero = TransmitInitZeroSharePhase3to4 {
+            parties: parties.clone(),
+            seed: [7; 32],
+            salt: vec![9; 32],
+        };
+        assert_eq!(
+            format!("{zero:?}"),
+            format!("TransmitInitZeroSharePhase3to4 {{ parties: {parties_debug}, seed: <redacted>, salt: <redacted> }}")
+        );
+        let nonce = Scalar::from(0x1234_5678_9abc_u64);
+        let mul = TransmitInitMulPhase3to4::<TestCurve> {
+            parties,
+            dlog_proof: DLogProof::prove(&Scalar::ONE, b"mul Debug test").unwrap(),
+            nonce,
+            enc_proofs: Vec::new(),
+            seed: [7; 32],
+        };
+        assert_eq!(
+            format!("{mul:?}"),
+            format!("TransmitInitMulPhase3to4 {{ parties: {parties_debug}, nonce: <redacted>, seed: <redacted>, .. }}")
+        );
+        let bip = UniqueKeepDerivationPhase2to3 {
+            aux_chain_code: [7; CHAIN_CODE_LEN],
+            cc_salt: vec![9; 32],
+        };
+        assert_eq!(
+            format!("{bip:?}"),
+            "UniqueKeepDerivationPhase2to3 { aux_chain_code: <redacted>, cc_salt: <redacted> }"
+        );
+        for debug in [
+            format!("{zero:#?}"),
+            format!("{mul:#?}"),
+            format!("{bip:#?}"),
+        ] {
+            assert!(
+                !debug.contains('7')
+                    && !debug.contains('9')
+                    && !debug.contains(&format!("{nonce:?}"))
+            );
+        }
+    }
 
     fn no_address(_pk: &<TestCurve as CurveArithmetic>::AffinePoint) -> String {
         String::new()

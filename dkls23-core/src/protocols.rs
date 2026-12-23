@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::fmt;
 use std::marker::PhantomData;
 
-use zeroize::Zeroize;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::curve::DklsCurve;
 use crate::protocols::derivation::DerivData;
@@ -134,7 +134,7 @@ impl Parameters {
 }
 
 /// Represents a party after key generation ready to sign a message.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -167,6 +167,14 @@ pub struct Party<C: DklsCurve> {
     /// Address calculated from the public key.
     pub address: String,
 }
+
+impl<C: DklsCurve> fmt::Debug for Party<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Party").finish_non_exhaustive()
+    }
+}
+
+impl<C: DklsCurve> ZeroizeOnDrop for Party<C> {}
 
 impl<C: DklsCurve> Zeroize for Party<C> {
     fn zeroize(&mut self) {
@@ -551,6 +559,32 @@ impl PartiesMessage {
 mod tests {
     use super::*;
     use std::collections::BTreeMap;
+
+    #[test]
+    fn party_debug_redacts_secrets() {
+        use k256::{AffinePoint, Scalar, Secp256k1};
+
+        let party = Party::<Secp256k1> {
+            parameters: Parameters::new(2, 2).unwrap(),
+            party_index: PartyIndex::new(1).unwrap(),
+            session_id: vec![4],
+            poly_point: Scalar::from(12345u64),
+            pk: AffinePoint::GENERATOR,
+            zero_share: ZeroShare { seeds: Vec::new() },
+            mul_senders: BTreeMap::new(),
+            mul_receivers: BTreeMap::new(),
+            derivation_data: DerivData {
+                depth: 0,
+                child_number: 0,
+                parent_fingerprint: [0; 4],
+                poly_point: Scalar::from(12345u64),
+                pk: AffinePoint::GENERATOR,
+                chain_code: [42; 32],
+            },
+            address: String::new(),
+        };
+        assert_eq!(format!("{party:?}"), "Party { .. }");
+    }
 
     #[test]
     fn party_index_rejects_zero() {

@@ -19,6 +19,8 @@
 use ff::Field;
 use group::Curve as GroupCurve;
 use rand::RngExt;
+use std::fmt;
+use zeroize::{Zeroize, ZeroizeOnDrop};
 
 use crate::curve::DklsCurve;
 use crate::utilities::hashes::{point_to_bytes, tagged_hash, tagged_hash_as_point, HashOutput};
@@ -31,7 +33,7 @@ use crate::SECURITY;
 // SENDER DATA
 
 /// Sender's data and methods for the base OT protocol.
-#[derive(Debug, Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -42,7 +44,14 @@ use crate::SECURITY;
 )]
 pub struct OTSender<C: DklsCurve> {
     pub s: C::Scalar,
+    #[zeroize(skip)]
     pub proof: DLogProof<C>,
+}
+
+impl<C: DklsCurve> fmt::Debug for OTSender<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OTSender").finish_non_exhaustive()
+    }
 }
 
 // RECEIVER DATA
@@ -51,10 +60,16 @@ pub struct OTSender<C: DklsCurve> {
 pub type Seed = [u8; SECURITY as usize];
 
 /// Receiver's data and methods for the base OT protocol.
-#[derive(Debug, Clone)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OTReceiver {
     pub seed: Seed,
+}
+
+impl fmt::Debug for OTReceiver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OTReceiver").finish_non_exhaustive()
+    }
 }
 
 impl<C: DklsCurve> OTSender<C> {
@@ -333,6 +348,12 @@ mod tests {
 
     type TestCurve = Secp256k1;
     type Scalar = <TestCurve as elliptic_curve::CurveArithmetic>::Scalar;
+
+    #[test]
+    fn test_ot_sender_debug_redacts_secret() {
+        let sender = OTSender::<TestCurve>::init(b"sender Debug test");
+        assert_eq!(format!("{sender:?}"), "OTSender { .. }");
+    }
 
     /// Ensures receiver rejects a tampered DLogProof from sender.
     #[test]

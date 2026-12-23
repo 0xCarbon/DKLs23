@@ -8,11 +8,12 @@
 //! in only two-rounds (see page 8 and Section 5.1) which we adopt here.
 
 use ff::Field;
+use std::fmt;
 use std::marker::PhantomData;
 use subtle::{ConditionallySelectable, ConstantTimeEq};
 
 use crate::utilities::ct;
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::curve::DklsCurve;
 use crate::utilities::hashes::{scalar_to_bytes, tagged_hash, tagged_hash_as_scalar, HashOutput};
@@ -40,7 +41,7 @@ pub const L: u8 = 2;
 pub const OT_WIDTH: u8 = 2 * L;
 
 /// Sender's data and methods for the multiplication protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -57,8 +58,14 @@ pub struct MulSender<C: DklsCurve> {
     pub(crate) _curve: PhantomData<C>,
 }
 
+impl<C: DklsCurve> fmt::Debug for MulSender<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MulSender").finish_non_exhaustive()
+    }
+}
+
 /// Receiver's data and methods for the multiplication protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -73,6 +80,12 @@ pub struct MulReceiver<C: DklsCurve> {
     #[zeroize(skip)]
     #[cfg_attr(feature = "serde", serde(skip))]
     pub(crate) _curve: PhantomData<C>,
+}
+
+impl<C: DklsCurve> fmt::Debug for MulReceiver<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MulReceiver").finish_non_exhaustive()
+    }
 }
 
 /// Data transmitted by the sender to the receiver after his phase.
@@ -95,7 +108,7 @@ pub struct MulDataToReceiver<C: DklsCurve> {
 }
 
 /// Data kept by the receiver between phases.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -124,6 +137,20 @@ pub struct MulDataToKeepReceiver<C: DklsCurve> {
     #[zeroize(skip)]
     #[cfg_attr(feature = "serde", serde(skip))]
     _curve: PhantomData<C>,
+}
+
+// `b`, the choice bits and the extended seeds are secret; the transcript
+// digest and the nonce are not.
+impl<C: DklsCurve> fmt::Debug for MulDataToKeepReceiver<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MulDataToKeepReceiver")
+            .field("b", &format_args!("<redacted>"))
+            .field("choice_bits", &format_args!("<redacted>"))
+            .field("extended_seeds", &format_args!("<redacted>"))
+            .field("ote_transcript", &self.ote_transcript)
+            .field("ote_nonce", &self.ote_nonce)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Represents an error during the multiplication protocol.
@@ -309,8 +336,8 @@ impl<C: DklsCurve> MulSender<C> {
         // We also set the correlation for the OT protocol.
 
         // There are L pads and L check_values.
-        let mut a_tilde: Vec<C::Scalar> = Vec::with_capacity(L as usize);
-        let mut a_hat: Vec<C::Scalar> = Vec::with_capacity(L as usize);
+        let mut a_tilde = Zeroizing::new(Vec::with_capacity(L as usize));
+        let mut a_hat = Zeroizing::new(Vec::with_capacity(L as usize));
         for _ in 0..L {
             a_tilde.push(<C::Scalar as Field>::random(&mut rng::get_rng()));
             a_hat.push(<C::Scalar as Field>::random(&mut rng::get_rng()));
@@ -326,18 +353,13 @@ impl<C: DklsCurve> MulSender<C> {
         // Now, by DKLs23, we hardcoded l = 1 in DKLs19. At the same time,
         // DKLs23 has its parameter L. To adapt the old protocol, we repeat
         // Step 2 in DKLs19 L times, so in the end we get 2*L correlations.
-        let mut correlation_tilde: Vec<Vec<C::Scalar>> = Vec::with_capacity(L as usize);
-        let mut correlation_hat: Vec<Vec<C::Scalar>> = Vec::with_capacity(L as usize);
-        for i in 0..L {
-            let correlation_tilde_i = vec![a_tilde[i as usize]; BATCH_SIZE as usize];
-            let correlation_hat_i = vec![a_hat[i as usize]; BATCH_SIZE as usize];
-
-            correlation_tilde.push(correlation_tilde_i);
-            correlation_hat.push(correlation_hat_i);
-        }
-
-        // We gather the correlations.
-        let correlations = [correlation_tilde, correlation_hat].concat();
+        let correlations = Zeroizing::new(
+            a_tilde
+                .iter()
+                .chain(a_hat.iter())
+                .map(|&pad| vec![pad; BATCH_SIZE as usize])
+                .collect::<Vec<_>>(),
+        );
 
         // Step 3 - We execute the OT protocol.
 
@@ -359,12 +381,12 @@ impl<C: DklsCurve> MulSender<C> {
             .ote_sender
             .run::<C>(&ote_sid, OT_WIDTH, &correlations, data);
 
-        let ot_outputs: Vec<Vec<C::Scalar>>;
+        let ot_outputs: Zeroizing<Vec<Vec<C::Scalar>>>;
         let vector_of_tau: Vec<Vec<C::Scalar>>; // Used by the receiver to finish the OT protocol.
         let ote_salt: OteNonce; // Likewise.
         match result {
             Ok((out, tau, salt)) => {
-                (ot_outputs, vector_of_tau, ote_salt) = (out, tau, salt);
+                (ot_outputs, vector_of_tau, ote_salt) = (Zeroizing::new(out), tau, salt);
             }
             Err(error) => {
                 return Err(ErrorMul::new(&format!(
@@ -768,12 +790,89 @@ impl<C: DklsCurve> MulReceiver<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::utilities::ot::extension::{EXTENDED_BATCH_SIZE, OTE_NONCE_LEN, OT_SECURITY};
     use elliptic_curve::CurveArithmetic;
     use k256::Secp256k1;
     use rand::RngExt;
 
     type TestCurve = Secp256k1;
     type Scalar = <TestCurve as CurveArithmetic>::Scalar;
+
+    #[test]
+    fn test_mul_data_to_keep_receiver_debug_redacts_secrets() {
+        let b = Scalar::from(0x1234_5678_9abc_u64);
+        let kept = MulDataToKeepReceiver::<TestCurve> {
+            b,
+            choice_bits: vec![true; 3],
+            extended_seeds: vec![[7; std::mem::size_of::<PRGOutput>()]],
+            ote_transcript: [1; 32],
+            ote_nonce: [2; OTE_NONCE_LEN],
+            _curve: PhantomData,
+        };
+        let debug = format!("{kept:?}");
+        assert_eq!(
+            debug,
+            format!(
+                "MulDataToKeepReceiver {{ b: <redacted>, choice_bits: <redacted>, \
+                 extended_seeds: <redacted>, ote_transcript: {:?}, ote_nonce: {:?}, .. }}",
+                [1u8; 32], [2u8; OTE_NONCE_LEN]
+            )
+        );
+        assert!(
+            !debug.contains(&format!("{b:?}")) && !debug.contains("true") && !debug.contains('7')
+        );
+    }
+
+    #[test]
+    fn test_shared_random_values_bind_endemic_ot_transcript() {
+        let session_id = b"multiplication transcript";
+        let salt = [0; OTE_NONCE_LEN];
+        let data = OTEDataToSender {
+            nonce: [0; OTE_NONCE_LEN],
+            u: vec![[0; (EXTENDED_BATCH_SIZE / 8) as usize]; KAPPA as usize],
+            verify_x: [0; (OT_SECURITY / 8) as usize],
+            verify_t: vec![[0; (OT_SECURITY / 8) as usize]; KAPPA as usize],
+        };
+        let receiver = receiver_transcript(session_id, &data);
+        let mut tau = vec![vec![Scalar::ZERO; BATCH_SIZE as usize]; OT_WIDTH as usize];
+        let baseline = shared_random_values::<TestCurve>(session_id, &receiver, &salt, &tau);
+        let changes = |sid: &[u8], digest: &HashOutput, salt: &OteNonce, tau: &[Vec<Scalar>]| {
+            let values = shared_random_values::<TestCurve>(sid, digest, salt, tau);
+            values.0 != baseline.0 && values.1 != baseline.1
+        };
+
+        assert!(changes(b"another session", &receiver, &salt, &tau));
+        let other_receiver = receiver_transcript(b"another session", &data);
+        assert!(changes(session_id, &other_receiver, &salt, &tau));
+
+        let mut other_salt = salt;
+        other_salt[0] ^= 1;
+        assert!(changes(session_id, &receiver, &other_salt, &tau));
+
+        let receiver_mutations: [(&str, fn(&mut OTEDataToSender)); 4] = [
+            ("u", |data| data.u[0][0] ^= 1),
+            ("verify_x", |data| data.verify_x[0] ^= 1),
+            ("verify_t", |data| data.verify_t[0][0] ^= 1),
+            ("nonce", |data| data.nonce[0] ^= 1),
+        ];
+        for (field, mutate) in receiver_mutations {
+            let mut changed = data.clone();
+            mutate(&mut changed);
+            let digest = receiver_transcript(session_id, &changed);
+            assert!(changes(session_id, &digest, &salt, &tau), "{field}");
+        }
+
+        for row in 0..tau.len() {
+            for column in 0..tau[row].len() {
+                tau[row][column] = Scalar::ONE;
+                assert!(
+                    changes(session_id, &receiver, &salt, &tau),
+                    "tau[{row}][{column}]"
+                );
+                tau[row][column] = Scalar::ZERO;
+            }
+        }
+    }
 
     fn prepare_mul_receiver_inputs(
         session_id: &[u8; 32],

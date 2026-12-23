@@ -22,7 +22,7 @@ use crate::SECURITY;
 pub type Seed = [u8; SECURITY as usize];
 
 /// Represents the common seed a pair of parties shares.
-#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct SeedPair {
     /// Verifies if the party that owns this data has the lowest index in the pair.
@@ -31,11 +31,30 @@ pub struct SeedPair {
     pub seed: Seed,
 }
 
+impl core::fmt::Debug for SeedPair {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("SeedPair")
+            .field("lowest_index", &self.lowest_index)
+            .field("index_counterparty", &self.index_counterparty)
+            .field("seed", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
 /// Used to run the protocol.
-#[derive(Debug, Clone, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct ZeroShare {
     pub seeds: Vec<SeedPair>,
+}
+
+// Each `SeedPair` redacts its seed.
+impl core::fmt::Debug for ZeroShare {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("ZeroShare")
+            .field("seeds", &self.seeds)
+            .finish()
+    }
 }
 
 impl ZeroShare {
@@ -220,6 +239,22 @@ mod tests {
 
     type TestCurve = Secp256k1;
     type Scalar = <TestCurve as CurveArithmetic>::Scalar;
+
+    #[test]
+    fn test_zero_share_debug_redacts_seeds() {
+        let pair = SeedPair {
+            lowest_index: true,
+            index_counterparty: PartyIndex::new(2).unwrap(),
+            seed: [7; SECURITY as usize],
+        };
+        let share = ZeroShare { seeds: vec![pair] };
+        assert_eq!(
+            format!("{share:?}"),
+            "ZeroShare { seeds: [SeedPair { lowest_index: true, \
+             index_counterparty: PartyIndex(2), seed: <redacted> }] }"
+        );
+        assert!(!format!("{share:#?}").contains('7'));
+    }
 
     /// Tests if the shares returned by the zero shares
     /// protocol indeed add up to zero.

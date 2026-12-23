@@ -33,16 +33,45 @@ impl std::fmt::Display for MessageError {
 
 impl std::error::Error for MessageError {}
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PhaseOutput {
     pub broadcasts: Vec<Vec<u8>>,
     pub p2p: BTreeMap<u8, Vec<u8>>,
 }
 
-#[derive(Clone, Debug, Serialize, Deserialize)]
+#[derive(Clone, Serialize, Deserialize)]
 pub struct PhaseInput {
     pub broadcasts: BTreeMap<u8, Vec<u8>>,
     pub p2p: BTreeMap<u8, Vec<u8>>,
+}
+
+/// Point-to-point frames carry seeds: `Debug` shows only the party indices.
+struct RedactedFrames<'a>(&'a BTreeMap<u8, Vec<u8>>);
+
+impl std::fmt::Debug for RedactedFrames<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_map()
+            .entries(self.0.keys().map(|k| (k, format_args!("<redacted>"))))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for PhaseOutput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhaseOutput")
+            .field("broadcasts", &self.broadcasts)
+            .field("p2p", &RedactedFrames(&self.p2p))
+            .finish()
+    }
+}
+
+impl std::fmt::Debug for PhaseInput {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PhaseInput")
+            .field("broadcasts", &self.broadcasts)
+            .field("p2p", &RedactedFrames(&self.p2p))
+            .finish()
+    }
 }
 
 const FRAME_HEADER_LEN: usize = 5; // 1 byte tag + 4 bytes length
@@ -160,6 +189,27 @@ impl PhaseInput {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn phase_debug_redacts_p2p_frames() {
+        let p2p = BTreeMap::from([(2, vec![7; 4])]);
+        let output = PhaseOutput {
+            broadcasts: vec![vec![1]],
+            p2p: p2p.clone(),
+        };
+        let input = PhaseInput {
+            broadcasts: BTreeMap::from([(1, vec![1])]),
+            p2p,
+        };
+        assert_eq!(
+            format!("{output:?}"),
+            "PhaseOutput { broadcasts: [[1]], p2p: {2: <redacted>} }"
+        );
+        assert_eq!(
+            format!("{input:?}"),
+            "PhaseInput { broadcasts: {1: [1]}, p2p: {2: <redacted>} }"
+        );
+    }
 
     #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
     struct MsgA {

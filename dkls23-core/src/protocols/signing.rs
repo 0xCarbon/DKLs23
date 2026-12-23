@@ -56,7 +56,7 @@ use ff::{Field, PrimeField};
 use group::Curve;
 use group::CurveAffine;
 use std::collections::{BTreeMap, BTreeSet};
-use zeroize::{Zeroize, ZeroizeOnDrop};
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use hex;
 
@@ -683,12 +683,12 @@ impl<C: DklsCurve> Party<C> {
         let l = l_numerator * l_denominator_inverse;
 
         // These are sk_i and pk_i from the paper.
-        let key_share = (self.poly_point * l) + unique_kept.zeta;
+        let key_share = Zeroizing::new((self.poly_point * l) + unique_kept.zeta);
         let generator = <C::AffinePoint as CurveAffine>::generator();
-        let public_share = (generator * key_share).to_affine();
+        let public_share = (generator * *key_share).to_affine();
 
         // This is the input for the multiplication protocol.
-        let input = vec![unique_kept.instance_key, key_share];
+        let input = Zeroizing::new([unique_kept.instance_key, *key_share]);
 
         // Now, we compute the variables related to each counter party.
         let mut keep: BTreeMap<PartyIndex, KeepPhase2to3<C>> = BTreeMap::new();
@@ -771,7 +771,7 @@ impl<C: DklsCurve> Party<C> {
                     },
                 )
             })?;
-            let mul_result = mul_sender.run(&mul_sid, &input, &message.mul_transmit);
+            let mul_result = mul_sender.run(&mul_sid, input.as_slice(), &message.mul_transmit);
 
             let c_u: C::Scalar;
             let c_v: C::Scalar;
@@ -841,7 +841,7 @@ impl<C: DklsCurve> Party<C> {
             instance_key: unique_kept.instance_key,
             instance_point: unique_kept.instance_point,
             inversion_mask: unique_kept.inversion_mask,
-            key_share,
+            key_share: *key_share,
             public_share,
         };
 

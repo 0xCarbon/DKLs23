@@ -84,6 +84,7 @@
 //! hence we only need to keep a unique instance of it.
 
 use std::collections::BTreeMap;
+use std::fmt;
 
 use ff::Field;
 
@@ -98,7 +99,7 @@ use crate::utilities::oracle_tags::{
 use crate::utilities::ot;
 use crate::utilities::rng;
 use crate::utilities::zero_shares::{self, ZeroShare};
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, ZeroizeOnDrop, Zeroizing};
 
 use crate::protocols::derivation::DerivData;
 use crate::protocols::dkg::{
@@ -146,7 +147,7 @@ pub struct TransmitRefreshPhase2to4 {
 /// Transmit - (Faster) Refresh.
 ///
 /// The message is produced/sent during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct TransmitRefreshPhase3to4 {
     pub parties: PartiesMessage,
@@ -154,25 +155,49 @@ pub struct TransmitRefreshPhase3to4 {
     pub salt: Vec<u8>,
 }
 
+impl fmt::Debug for TransmitRefreshPhase3to4 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("TransmitRefreshPhase3to4")
+            .field("parties", &self.parties)
+            .field("seed", &format_args!("<redacted>"))
+            .field("salt", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
 // STRUCTS FOR MESSAGES TO KEEP BETWEEN PHASES.
 
 /// Keep - (Faster) Refresh.
 ///
 /// The message is produced during Phase 2 and used in Phase 3.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepRefreshPhase2to3 {
     pub seed: zero_shares::Seed,
     pub salt: Vec<u8>,
 }
 
+impl fmt::Debug for KeepRefreshPhase2to3 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepRefreshPhase2to3")
+            .finish_non_exhaustive()
+    }
+}
+
 /// Keep - (Faster) Refresh.
 ///
 /// The message is produced during Phase 3 and used in Phase 4.
-#[derive(Clone, Debug)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct KeepRefreshPhase3to4 {
     pub seed: zero_shares::Seed,
+}
+
+impl fmt::Debug for KeepRefreshPhase3to4 {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("KeepRefreshPhase3to4")
+            .finish_non_exhaustive()
+    }
 }
 
 // MessageTag implementations.
@@ -1358,6 +1383,24 @@ mod tests {
     use crate::utilities::hashes::tagged_hash;
 
     use rand::RngExt;
+
+    #[test]
+    fn test_transmit_refresh_debug_redacts_seed() {
+        let message = TransmitRefreshPhase3to4 {
+            parties: PartiesMessage {
+                sender: PartyIndex::new(1).unwrap(),
+                receiver: PartyIndex::new(2).unwrap(),
+            },
+            seed: [7; 32],
+            salt: vec![9; 32],
+        };
+        assert_eq!(
+            format!("{message:?}"),
+            "TransmitRefreshPhase3to4 { parties: PartiesMessage { sender: PartyIndex(1), \
+             receiver: PartyIndex(2) }, seed: <redacted>, salt: <redacted> }"
+        );
+        assert!(!format!("{message:#?}").contains('7'));
+    }
 
     const SESSION_ID_LEN: usize = 32;
 
