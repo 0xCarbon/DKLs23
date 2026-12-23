@@ -66,8 +66,9 @@ use crate::protocols::{
 };
 
 use crate::utilities::commits;
-use crate::utilities::hashes::HashOutput;
+use crate::utilities::hashes::{tagged_hash, HashOutput};
 use crate::utilities::multiplication::{MulReceiver, MulSender};
+use crate::utilities::oracle_tags::TAG_SHARE_PROOF_SESSION;
 use crate::utilities::ot;
 use crate::utilities::proofs::{DLogProof, EncProof};
 use crate::utilities::rng;
@@ -332,7 +333,8 @@ pub(crate) fn step3<C: DklsCurve>(
 ) -> (C::Scalar, ProofCommitment<C>) {
     let poly_point: C::Scalar = poly_fragments.iter().copied().sum();
 
-    let (proof, commitment) = DLogProof::<C>::prove_commit(&poly_point, session_id)
+    let proof_sid = share_proof_session(session_id, party_index);
+    let (proof, commitment) = DLogProof::<C>::prove_commit(&poly_point, &proof_sid)
         .expect("Fischlin proof-of-work search exhausted — RNG failure");
     let proof_commitment = ProofCommitment {
         index: party_index,
@@ -341,6 +343,10 @@ pub(crate) fn step3<C: DklsCurve>(
     };
 
     (poly_point, proof_commitment)
+}
+
+fn share_proof_session(session_id: &[u8], prover: PartyIndex) -> HashOutput {
+    tagged_hash(TAG_SHARE_PROOF_SESSION, &[session_id, &[prover.as_u8()]])
 }
 
 /// Validates the other proofs, runs a consistency check
@@ -396,8 +402,9 @@ pub(crate) fn step5<C: DklsCurve>(
                 },
             ));
         }
+        let proof_sid = share_proof_session(session_id, party_j.index);
         let verification =
-            DLogProof::<C>::decommit_verify(&party_j.proof, &party_j.commitment, session_id);
+            DLogProof::<C>::decommit_verify(&party_j.proof, &party_j.commitment, &proof_sid);
         if !verification {
             return Err(Abort::recoverable(
                 party_index,
@@ -1227,6 +1234,32 @@ mod tests {
         assert_eq!(points.len(), 255);
     }
 
+    #[test]
+    fn test_step5_rejects_proof_under_another_index() {
+        let parameters = Parameters::new(2, 2).unwrap();
+        let one = PartyIndex::new(1).unwrap();
+        let two = PartyIndex::new(2).unwrap();
+        let session_id = b"share proof test";
+        let (_, proof_one) = step3::<TestCurve>(one, session_id, &[Scalar::ONE]);
+        let (_, proof_two) = step3::<TestCurve>(two, session_id, &[Scalar::ONE]);
+        assert!(step5::<TestCurve>(
+            &parameters,
+            one,
+            session_id,
+            &[proof_one.clone(), proof_two]
+        )
+        .is_ok());
+
+        let mut wrong_sender = proof_one.clone();
+        wrong_sender.index = two;
+        let abort = step5::<TestCurve>(&parameters, one, session_id, &[proof_one, wrong_sender])
+            .unwrap_err();
+        assert_eq!(
+            abort.reason,
+            AbortReason::ProofVerificationFailed { counterparty: two }
+        );
+    }
+
     /// A duplicate or missing index is rejected instead of overwritten.
     #[test]
     fn test_step5_rejects_duplicate_index() {
@@ -1524,16 +1557,14 @@ mod tests {
         let mut data = setup_two_party_dkg_phase4_inputs();
         let one = PartyIndex::new(1).unwrap();
         let substitute = Scalar::random(&mut rng::get_rng());
-        let (proof, commitment) =
-            DLogProof::<TestCurve>::prove_commit(&substitute, &data.all_data[0].session_id)
-                .unwrap();
+        let (_, substitute_proof) =
+            step3::<TestCurve>(one, &data.all_data[0].session_id, &[substitute]);
         let own = data
             .proofs_commitments
             .iter_mut()
             .find(|entry| entry.index == one)
             .unwrap();
-        own.proof = proof;
-        own.commitment = commitment;
+        *own = substitute_proof;
 
         let abort = phase4::<TestCurve>(
             &data.all_data[0],
