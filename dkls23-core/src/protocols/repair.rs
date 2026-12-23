@@ -497,18 +497,21 @@ mod tests {
                 .collect();
             round2.extend(session.phase2(&received).map_err(|a| a.reason)?);
         }
-        let mut broadcasts = Vec::new();
+        let mut broadcasts = BTreeMap::new();
         for (session, party) in sessions.iter_mut().zip(signers) {
             let received: Vec<_> = round2
                 .iter()
                 .filter(|m| m.parties.receiver == party.party_index)
                 .cloned()
                 .collect();
-            broadcasts.push(session.phase3(&received).map_err(|a| a.reason)?);
+            broadcasts.insert(
+                party.party_index,
+                session.phase3(&received).map_err(|a| a.reason)?,
+            );
         }
         let signature = sessions
             .remove(0)
-            .phase4(&broadcasts, true)
+            .phase4(&broadcasts)
             .map_err(|a| a.reason)?;
         assert!(verify_ecdsa_signature::<C>(
             &message_hash,

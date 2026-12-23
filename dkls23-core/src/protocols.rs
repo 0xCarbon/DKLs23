@@ -384,6 +384,8 @@ pub enum AbortReason {
         counterparty: PartyIndex,
         detail: String,
     },
+    /// Signing broadcasts disagree on R. The mismatch does not identify a cheater.
+    NoncePointMismatch,
 }
 
 impl fmt::Display for AbortReason {
@@ -465,6 +467,7 @@ impl fmt::Display for AbortReason {
                 write!(f, "gamma-u inconsistency for party {counterparty}")
             }
             Self::SignatureVerificationFailed => write!(f, "signature verification failed"),
+            Self::NoncePointMismatch => write!(f, "signing nonce point mismatch"),
             Self::ZeroDenominator => write!(f, "zero denominator in signature assembly"),
             Self::LagrangeCoefficientFailed => {
                 write!(f, "failed to compute Lagrange coefficient")
