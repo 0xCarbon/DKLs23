@@ -56,6 +56,7 @@ use crate::utilities::rng;
 
 use crate::utilities::ot::base::{OTReceiver, OTSender, Seed};
 use crate::utilities::ot::ErrorOT;
+use std::fmt;
 
 // CONSTANTS
 // You should not change these numbers!
@@ -127,19 +128,38 @@ where
 }
 
 /// Sender's data and methods for the OTE protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OTESender {
     pub correlation: Vec<bool>, // We will deal with bits separately
     pub seeds: Vec<HashOutput>,
 }
 
+// The correlation Delta and the seeds are long-term secrets.
+impl fmt::Debug for OTESender {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OTESender")
+            .field("correlation", &format_args!("<redacted>"))
+            .field("seeds", &format_args!("<redacted>"))
+            .finish()
+    }
+}
+
 /// Receiver's data and methods for the OTE protocol.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 pub struct OTEReceiver {
     pub seeds0: Vec<HashOutput>,
     pub seeds1: Vec<HashOutput>,
+}
+
+impl fmt::Debug for OTEReceiver {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("OTEReceiver")
+            .field("seeds0", &format_args!("<redacted>"))
+            .field("seeds1", &format_args!("<redacted>"))
+            .finish()
+    }
 }
 
 /// Length of the fresh values each side contributes to one extension.
@@ -1011,6 +1031,29 @@ mod tests {
 
     type TestCurve = Secp256k1;
     type Scalar = <TestCurve as CurveArithmetic>::Scalar;
+
+    #[test]
+    fn test_ote_debug_redacts_secrets() {
+        let seed = [7u8; 32];
+        let sender = OTESender {
+            correlation: vec![true; 3],
+            seeds: vec![seed],
+        };
+        let receiver = OTEReceiver {
+            seeds0: vec![seed],
+            seeds1: vec![[9; 32]],
+        };
+        let sender_debug = format!("{sender:?}");
+        let receiver_debug = format!("{receiver:#?}");
+        assert_eq!(
+            sender_debug,
+            "OTESender { correlation: <redacted>, seeds: <redacted> }"
+        );
+        assert!(receiver_debug.contains("<redacted>"));
+        for debug in [&sender_debug, &receiver_debug] {
+            assert!(!debug.contains("true") && !debug.contains('7') && !debug.contains('9'));
+        }
+    }
 
     #[test]
     fn test_batch_size_meets_variant_iii_bound() {

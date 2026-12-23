@@ -108,7 +108,7 @@ pub struct MulDataToReceiver<C: DklsCurve> {
 }
 
 /// Data kept by the receiver between phases.
-#[derive(Clone, Debug, Zeroize, ZeroizeOnDrop)]
+#[derive(Clone, Zeroize, ZeroizeOnDrop)]
 #[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(
     feature = "serde",
@@ -137,6 +137,20 @@ pub struct MulDataToKeepReceiver<C: DklsCurve> {
     #[zeroize(skip)]
     #[cfg_attr(feature = "serde", serde(skip))]
     _curve: PhantomData<C>,
+}
+
+// `b`, the choice bits and the extended seeds are secret; the transcript
+// digest and the nonce are not.
+impl<C: DklsCurve> fmt::Debug for MulDataToKeepReceiver<C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("MulDataToKeepReceiver")
+            .field("b", &format_args!("<redacted>"))
+            .field("choice_bits", &format_args!("<redacted>"))
+            .field("extended_seeds", &format_args!("<redacted>"))
+            .field("ote_transcript", &self.ote_transcript)
+            .field("ote_nonce", &self.ote_nonce)
+            .finish_non_exhaustive()
+    }
 }
 
 /// Represents an error during the multiplication protocol.
@@ -783,6 +797,31 @@ mod tests {
 
     type TestCurve = Secp256k1;
     type Scalar = <TestCurve as CurveArithmetic>::Scalar;
+
+    #[test]
+    fn test_mul_data_to_keep_receiver_debug_redacts_secrets() {
+        let b = Scalar::from(0x1234_5678_9abc_u64);
+        let kept = MulDataToKeepReceiver::<TestCurve> {
+            b,
+            choice_bits: vec![true; 3],
+            extended_seeds: vec![[7; std::mem::size_of::<PRGOutput>()]],
+            ote_transcript: [1; 32],
+            ote_nonce: [2; OTE_NONCE_LEN],
+            _curve: PhantomData,
+        };
+        let debug = format!("{kept:?}");
+        assert_eq!(
+            debug,
+            format!(
+                "MulDataToKeepReceiver {{ b: <redacted>, choice_bits: <redacted>, \
+                 extended_seeds: <redacted>, ote_transcript: {:?}, ote_nonce: {:?}, .. }}",
+                [1u8; 32], [2u8; OTE_NONCE_LEN]
+            )
+        );
+        assert!(
+            !debug.contains(&format!("{b:?}")) && !debug.contains("true") && !debug.contains('7')
+        );
+    }
 
     #[test]
     fn test_shared_random_values_bind_endemic_ot_transcript() {
