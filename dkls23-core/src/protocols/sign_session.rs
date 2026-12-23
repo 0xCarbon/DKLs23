@@ -1,5 +1,7 @@
 use std::collections::BTreeMap;
 
+use elliptic_curve::point::AffineCoordinates;
+
 use crate::curve::DklsCurve;
 use crate::protocols::signature::EcdsaSignature;
 use crate::protocols::signing::{
@@ -13,7 +15,7 @@ pub struct SignSession<'a, C: DklsCurve> {
     data: SignData,
     phase1_to_2: Option<(UniqueKeep1to2<C>, BTreeMap<PartyIndex, KeepPhase1to2<C>>)>,
     phase2_to_3: Option<(UniqueKeep2to3<C>, BTreeMap<PartyIndex, KeepPhase2to3<C>>)>,
-    x_coord: Option<String>,
+    nonce_point: Option<C::AffinePoint>,
 }
 
 impl<'a, C: DklsCurve> SignSession<'a, C> {
@@ -27,7 +29,7 @@ impl<'a, C: DklsCurve> SignSession<'a, C> {
             data,
             phase1_to_2: Some((unique_kept, kept)),
             phase2_to_3: None,
-            x_coord: None,
+            nonce_point: None,
         };
         Ok((session, transmit))
     }
@@ -60,19 +62,21 @@ impl<'a, C: DklsCurve> SignSession<'a, C> {
                 },
             )
         })?;
-        let (x_coord, broadcast) =
+        let (nonce_point, broadcast) =
             self.party
                 .sign_phase3(&self.data, unique_kept, kept, received)?;
-        self.x_coord = Some(x_coord);
+        self.nonce_point = Some(nonce_point);
         Ok(broadcast)
     }
 
+    /// Finalizes signing using broadcasts keyed by authenticated sender,
+    /// including the local broadcast under this party's index.
     pub fn phase4(
         mut self,
-        received: &[Broadcast3to4<C>],
+        received: &BTreeMap<PartyIndex, Broadcast3to4<C>>,
         normalize: bool,
     ) -> Result<EcdsaSignature, Abort> {
-        let x_coord = self.x_coord.take().ok_or_else(|| {
+        let nonce_point = self.nonce_point.take().ok_or_else(|| {
             Abort::recoverable(
                 self.party.party_index,
                 AbortReason::PhaseCalledOutOfOrder {
@@ -80,13 +84,13 @@ impl<'a, C: DklsCurve> SignSession<'a, C> {
                 },
             )
         })?;
-        let (s_hex, recovery_id) = self
-            .party
-            .sign_phase4(&self.data, &x_coord, received, normalize)?;
+        let (s_hex, recovery_id) =
+            self.party
+                .sign_phase4(&self.data, &nonce_point, received, normalize)?;
 
         let mut r = [0u8; 32];
         let mut s = [0u8; 32];
-        hex::decode_to_slice(&x_coord, &mut r).map_err(|e| {
+        hex::decode_to_slice(hex::encode(nonce_point.x()), &mut r).map_err(|e| {
             Abort::recoverable(
                 self.party.party_index,
                 AbortReason::InvalidHex {
@@ -120,6 +124,59 @@ mod tests {
     use crate::utilities::rng;
     use rand::RngExt;
 
+    fn run_to_phase3(
+        signers: &[Party<Secp256k1>],
+        message_hash: [u8; 32],
+    ) -> (
+        Vec<SignSession<'_, Secp256k1>>,
+        BTreeMap<PartyIndex, Broadcast3to4<Secp256k1>>,
+    ) {
+        let sign_id = rng::get_rng().random::<[u8; 32]>().to_vec();
+        let mut sessions = Vec::new();
+        let mut round1 = Vec::new();
+        for party in signers {
+            let (session, transmit) = SignSession::new(
+                party,
+                SignData {
+                    sign_id: sign_id.clone(),
+                    counterparties: signers
+                        .iter()
+                        .map(|signer| signer.party_index)
+                        .filter(|&index| index != party.party_index)
+                        .collect(),
+                    message_hash,
+                },
+            )
+            .unwrap();
+            sessions.push(session);
+            round1.extend(transmit);
+        }
+
+        let mut round2 = Vec::new();
+        for session in &mut sessions {
+            let received: Vec<_> = round1
+                .iter()
+                .filter(|message| message.parties.receiver == session.party.party_index)
+                .cloned()
+                .collect();
+            round2.extend(session.phase2(&received).unwrap());
+        }
+
+        let mut broadcasts = BTreeMap::new();
+        for session in &mut sessions {
+            let received: Vec<_> = round2
+                .iter()
+                .filter(|message| message.parties.receiver == session.party.party_index)
+                .cloned()
+                .collect();
+            broadcasts.insert(
+                session.party.party_index,
+                session.phase3(&received).unwrap(),
+            );
+        }
+        (sessions, broadcasts)
+    }
+
     #[test]
     fn test_sign_session_happy_path() {
         let threshold = rng::get_rng().random_range(2..=5);
@@ -135,94 +192,14 @@ mod tests {
             String::new()
         });
 
-        let sign_id = rng::get_rng().random::<[u8; 32]>();
-        let message_to_sign = tagged_hash(b"test-sign", &["Message to sign!".as_bytes()]);
-        let executing_parties: Vec<u8> = Vec::from_iter(1..=parameters.threshold);
-
-        // Build SignData per party.
-        let mut all_data: BTreeMap<u8, SignData> = BTreeMap::new();
-        for party_index in executing_parties.clone() {
-            let counterparties: Vec<PartyIndex> = executing_parties
-                .iter()
-                .filter(|&&i| i != party_index)
-                .map(|&i| PartyIndex::new(i).unwrap())
-                .collect();
-            all_data.insert(
-                party_index,
-                SignData {
-                    sign_id: sign_id.to_vec(),
-                    counterparties,
-                    message_hash: message_to_sign,
-                },
-            );
-        }
-
-        // Phase 1 — create sessions.
-        let mut sessions: BTreeMap<u8, SignSession<'_, Secp256k1>> = BTreeMap::new();
-        let mut transmit_1to2: BTreeMap<u8, Vec<TransmitPhase1to2>> = BTreeMap::new();
-        for party_index in executing_parties.clone() {
-            let (session, transmit) = SignSession::new(
-                &parties[(party_index - 1) as usize],
-                all_data.get(&party_index).unwrap().clone(),
-            )
+        let message_to_sign = tagged_hash(b"test-sign", &[b"Message to sign!"]);
+        let (sessions, broadcasts) = run_to_phase3(&parties[..threshold as usize], message_to_sign);
+        let signature = sessions
+            .into_iter()
+            .next()
+            .unwrap()
+            .phase4(&broadcasts, true)
             .unwrap();
-            sessions.insert(party_index, session);
-            transmit_1to2.insert(party_index, transmit);
-        }
-
-        // Route round 1 messages.
-        let mut received_1to2: BTreeMap<u8, Vec<TransmitPhase1to2>> = BTreeMap::new();
-        for &party_index in &executing_parties {
-            let pi = PartyIndex::new(party_index).unwrap();
-            let msgs: Vec<TransmitPhase1to2> = transmit_1to2
-                .values()
-                .flatten()
-                .filter(|m| m.parties.receiver == pi)
-                .cloned()
-                .collect();
-            received_1to2.insert(party_index, msgs);
-        }
-
-        // Phase 2.
-        let mut transmit_2to3: BTreeMap<u8, Vec<TransmitPhase2to3<Secp256k1>>> = BTreeMap::new();
-        for party_index in executing_parties.clone() {
-            let transmit = sessions
-                .get_mut(&party_index)
-                .unwrap()
-                .phase2(received_1to2.get(&party_index).unwrap())
-                .unwrap();
-            transmit_2to3.insert(party_index, transmit);
-        }
-
-        // Route round 2 messages.
-        let mut received_2to3: BTreeMap<u8, Vec<TransmitPhase2to3<Secp256k1>>> = BTreeMap::new();
-        for &party_index in &executing_parties {
-            let pi = PartyIndex::new(party_index).unwrap();
-            let msgs: Vec<TransmitPhase2to3<Secp256k1>> = transmit_2to3
-                .values()
-                .flatten()
-                .filter(|m| m.parties.receiver == pi)
-                .cloned()
-                .collect();
-            received_2to3.insert(party_index, msgs);
-        }
-
-        // Phase 3.
-        let mut broadcasts: Vec<Broadcast3to4<Secp256k1>> =
-            Vec::with_capacity(parameters.threshold as usize);
-        for party_index in executing_parties.clone() {
-            let broadcast = sessions
-                .get_mut(&party_index)
-                .unwrap()
-                .phase3(received_2to3.get(&party_index).unwrap())
-                .unwrap();
-            broadcasts.push(broadcast);
-        }
-
-        // Phase 4 — consume sessions.
-        let some_index = executing_parties[0];
-        let session = sessions.remove(&some_index).unwrap();
-        let signature = session.phase4(&broadcasts, true).unwrap();
 
         // Verify the EcdsaSignature fields are populated.
         assert_ne!(signature.r, [0u8; 32]);
@@ -237,6 +214,39 @@ mod tests {
             &r_hex,
             &s_hex,
         ));
+    }
+
+    #[test]
+    fn test_sign_session_split_view_of_nonce_aborts_both_honest_signers() {
+        use crate::protocols::AbortKind;
+        let parameters = Parameters {
+            threshold: 3,
+            share_count: 3,
+        };
+        let (parties, _) =
+            re_key::<Secp256k1>(&parameters, b"split view", &Scalar::ONE, None, |_| {
+                String::new()
+            });
+        let message_hash = tagged_hash(b"test-sign", &[b"split view"]);
+        let (sessions, mut broadcasts) = run_to_phase3(&parties, message_hash);
+
+        let third = parties[2].party_index;
+        let agreed_point = broadcasts[&third].nonce_point;
+        let first_view = -agreed_point;
+        let second_view = (agreed_point * (Scalar::ONE + Scalar::ONE)).to_affine();
+        assert_eq!(first_view.x(), agreed_point.x());
+        assert_ne!(first_view, second_view);
+
+        for (session, point) in sessions.into_iter().zip([first_view, second_view]) {
+            broadcasts.get_mut(&third).unwrap().nonce_point = point;
+            let index = session.party.party_index;
+            let abort = session
+                .phase4(&broadcasts, true)
+                .expect_err("nonce mismatch must abort");
+            assert_eq!(abort.index, index);
+            assert_eq!(abort.kind, AbortKind::Recoverable);
+            assert_eq!(abort.reason, AbortReason::NoncePointMismatch);
+        }
     }
 
     #[test]

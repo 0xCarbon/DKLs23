@@ -150,6 +150,9 @@ pub struct TransmitPhase2to3<C: DklsCurve> {
 pub struct Broadcast3to4<C: DklsCurve> {
     pub u: C::Scalar,
     pub w: C::Scalar,
+    /// The sender's locally computed aggregate nonce point R.
+    #[zeroize(skip)]
+    pub nonce_point: C::AffinePoint,
 }
 
 // STRUCTS FOR MESSAGES TO KEEP BETWEEN PHASES.
@@ -859,7 +862,7 @@ impl<C: DklsCurve> Party<C> {
     /// consumed: never run this phase again from a stored copy of it (see
     /// [the module docs](self#kept-data-is-single-use)).
     ///
-    /// The first output is already the value `r` from the ECDSA signature.
+    /// Keep the first output, the aggregate nonce point, locally for Phase 4.
     /// The second output should be broadcasted according to the conventions
     /// [here](self).
     ///
@@ -879,7 +882,7 @@ impl<C: DklsCurve> Party<C> {
         unique_kept: UniqueKeep2to3<C>,
         kept: BTreeMap<PartyIndex, KeepPhase2to3<C>>,
         received: &[TransmitPhase2to3<C>],
-    ) -> Result<(String, Broadcast3to4<C>), Abort> {
+    ) -> Result<(C::AffinePoint, Broadcast3to4<C>), Abort> {
         // Steps 8 and 9
 
         // The following values will represent the sums calculated in this step.
@@ -1088,12 +1091,12 @@ impl<C: DklsCurve> Party<C> {
         let rx_scalar = reduce_hex_bytes::<C>(&x_coord);
         let w = (msg_scalar * unique_kept.inversion_mask) + (v * rx_scalar);
 
-        let broadcast = Broadcast3to4 { u, w };
-
-        // We also return the x-coordinate of the instance point.
-        // This is half of the final signature.
-
-        Ok((x_coord, broadcast))
+        let broadcast = Broadcast3to4 {
+            u,
+            w,
+            nonce_point: total_instance_point,
+        };
+        Ok((total_instance_point, broadcast))
     }
 
     // Communication round 3
@@ -1102,10 +1105,8 @@ impl<C: DklsCurve> Party<C> {
     /// Phase 4 for signing: Step 10 from
     /// Protocol 3.6 in <https://eprint.iacr.org/2023/765.pdf>.
     ///
-    /// The inputs come from the previous phase. The messages received
-    /// should be gathered in a vector (in any order). Note that our
-    /// broadcasted message from the previous round should also appear
-    /// here.
+    /// Pass the locally kept nonce point from Phase 3. Key `received` by the
+    /// authenticated sender and include the local broadcast under our own index.
     ///
     /// The first output is the value `s` from the ECDSA signature.
     /// The second output is the recovery id from the ECDSA signature.
@@ -1115,20 +1116,45 @@ impl<C: DklsCurve> Party<C> {
     ///
     /// # Errors
     ///
-    /// Will return `Err` if the final ECDSA signature is invalid
-    /// or if the denominator in signature assembly is zero.
+    /// Returns a recoverable error if broadcasts are missing or disagree on R,
+    /// the denominator is zero, or the final ECDSA signature is invalid.
     pub fn sign_phase4(
         &self,
         data: &SignData,
-        x_coord: &str,
-        received: &[Broadcast3to4<C>],
+        nonce_point: &C::AffinePoint,
+        received: &BTreeMap<PartyIndex, Broadcast3to4<C>>,
         normalize: bool,
     ) -> Result<(String, u8), Abort> {
-        // Step 10
+        let expected = data.counterparties.len() + 1;
+        if received.len() != expected {
+            return Err(Abort::recoverable(
+                self.party_index,
+                AbortReason::WrongMessageCount {
+                    expected,
+                    got: received.len(),
+                },
+            ));
+        }
+
+        // ePrint 2026/929, step 4a: agree on the full point before assembly.
+        for (&sender, message) in received {
+            if sender != self.party_index && !data.counterparties.contains(&sender) {
+                return Err(Abort::recoverable(
+                    self.party_index,
+                    AbortReason::UnexpectedSender { sender },
+                ));
+            }
+            if message.nonce_point != *nonce_point {
+                return Err(Abort::recoverable(
+                    self.party_index,
+                    AbortReason::NoncePointMismatch,
+                ));
+            }
+        }
 
         let mut numerator = <C::Scalar as Field>::ZERO;
         let mut denominator = <C::Scalar as Field>::ZERO;
-        for message in received {
+        for message in received.values() {
             numerator += &message.w;
             denominator += &message.u;
         }
@@ -1153,8 +1179,10 @@ impl<C: DklsCurve> Party<C> {
         let s_bytes: elliptic_curve::FieldBytes<C> = s.into();
         let signature = hex::encode(s_bytes);
 
+        let x_bytes = nonce_point.x();
+        let x_coord = hex::encode(&x_bytes);
         let verification =
-            verify_ecdsa_signature::<C>(&data.message_hash, &self.pk, x_coord, &signature);
+            verify_ecdsa_signature::<C>(&data.message_hash, &self.pk, &x_coord, &signature);
         if !verification {
             return Err(Abort::recoverable(
                 self.party_index,
@@ -1166,7 +1194,7 @@ impl<C: DklsCurve> Party<C> {
         // This is necessary because we need to check if y is even or odd to calculate the
         // recovery id. We compute R in the same way that we did in verify_ecdsa_signature:
         // R = (G * msg_hash + pk * r_x) / s
-        let rx_scalar = reduce_hex_bytes::<C>(x_coord);
+        let rx_scalar = reduce_hex_bytes::<C>(&x_coord);
         let msg_scalar = reduce_hash_bytes::<C>(&data.message_hash);
         let generator = <C::AffinePoint as CurveAffine>::generator();
         let first = generator * msg_scalar;
@@ -1183,14 +1211,9 @@ impl<C: DklsCurve> Party<C> {
         // is_x_reduced: true when R.x (as a field element) >= the curve order n,
         // meaning Scalar::reduce(&R.x) lost information. This is negligibly rare
         // but must be correct for downstream key-recovery flows.
-        let x_bytes_original = {
-            let mut bytes = vec![0u8; elliptic_curve::FieldBytes::<C>::default().len()];
-            hex::decode_to_slice(x_coord, &mut bytes).expect("valid hex");
-            bytes
-        };
         let rx_repr = rx_scalar.to_repr();
         let rx_repr_slice: &[u8] = rx_repr.as_ref();
-        let is_x_reduced = x_bytes_original.as_slice() != rx_repr_slice;
+        let is_x_reduced = x_bytes.as_slice() != rx_repr_slice;
 
         // Recovery ID: bit 0 = y_is_odd, bit 1 = x_is_reduced
         let rec_id = (is_y_odd as u8) | ((is_x_reduced as u8) << 1);
@@ -1438,9 +1461,8 @@ mod tests {
         }
 
         // Phase 3
-        let mut x_coords: Vec<String> = Vec::with_capacity(parameters.threshold as usize);
-        let mut broadcast_3to4: Vec<Broadcast3to4<TestCurve>> =
-            Vec::with_capacity(parameters.threshold as usize);
+        let mut nonce_points = Vec::with_capacity(parameters.threshold as usize);
+        let mut broadcast_3to4: BTreeMap<PartyIndex, Broadcast3to4<TestCurve>> = BTreeMap::new();
         for party_index in executing_parties.clone() {
             let result = parties[(party_index.as_u8() - 1) as usize].sign_phase3(
                 all_data.get(&party_index).unwrap(),
@@ -1452,18 +1474,15 @@ mod tests {
                 Err(abort) => {
                     panic!("Party {} aborted: {:?}", abort.index, abort.description());
                 }
-                Ok((x_coord, broadcast)) => {
-                    x_coords.push(x_coord);
-                    broadcast_3to4.push(broadcast);
+                Ok((nonce_point, broadcast)) => {
+                    nonce_points.push(nonce_point);
+                    broadcast_3to4.insert(party_index, broadcast);
                 }
             }
         }
 
-        // We verify all parties got the same x coordinate.
-        let x_coord = x_coords[0].clone(); // We take the first one as reference.
-        for i in 1..parameters.threshold {
-            assert_eq!(x_coord, x_coords[i as usize]);
-        }
+        let nonce_point = nonce_points[0];
+        assert!(nonce_points.iter().all(|point| *point == nonce_point));
 
         // Communication round 3
         // This is a broadcast to all parties. The desired result is already broadcast_3to4.
@@ -1473,7 +1492,7 @@ mod tests {
         let some_index = executing_parties[0];
         let result = parties[(some_index.as_u8() - 1) as usize].sign_phase4(
             all_data.get(&some_index).unwrap(),
-            &x_coord,
+            &nonce_point,
             &broadcast_3to4,
             true,
         );
@@ -1601,9 +1620,8 @@ mod tests {
         }
 
         // Phase 3
-        let mut x_coords: Vec<String> = Vec::with_capacity(parameters.threshold as usize);
-        let mut broadcast_3to4: Vec<Broadcast3to4<TestCurve>> =
-            Vec::with_capacity(parameters.threshold as usize);
+        let mut nonce_points = Vec::with_capacity(parameters.threshold as usize);
+        let mut broadcast_3to4: BTreeMap<PartyIndex, Broadcast3to4<TestCurve>> = BTreeMap::new();
         for party_index in executing_parties.clone() {
             let result = parties[(party_index.as_u8() - 1) as usize].sign_phase3(
                 all_data.get(&party_index).unwrap(),
@@ -1615,18 +1633,15 @@ mod tests {
                 Err(abort) => {
                     panic!("Party {} aborted: {:?}", abort.index, abort.description());
                 }
-                Ok((x_coord, broadcast)) => {
-                    x_coords.push(x_coord);
-                    broadcast_3to4.push(broadcast);
+                Ok((nonce_point, broadcast)) => {
+                    nonce_points.push(nonce_point);
+                    broadcast_3to4.insert(party_index, broadcast);
                 }
             }
         }
 
-        // We verify all parties got the same x coordinate.
-        let x_coord = x_coords[0].clone(); // We take the first one as reference.
-        for i in 1..parameters.threshold {
-            assert_eq!(x_coord, x_coords[i as usize]);
-        }
+        let nonce_point = nonce_points[0];
+        assert!(nonce_points.iter().all(|point| *point == nonce_point));
 
         // Communication round 3
         // This is a broadcast to all parties. The desired result is already broadcast_3to4.
@@ -1636,7 +1651,7 @@ mod tests {
         let some_index = executing_parties[0];
         let result = parties[(some_index.as_u8() - 1) as usize].sign_phase4(
             all_data.get(&some_index).unwrap(),
-            &x_coord,
+            &nonce_point,
             &broadcast_3to4,
             false,
         );
@@ -1658,8 +1673,8 @@ mod tests {
 
         // Compare the total "instance point" with the parties' calculations.
         let total_instance_point = (AffinePoint::GENERATOR * total_instance_key).to_affine();
+        assert_eq!(nonce_point, total_instance_point);
         let expected_x_coord = hex::encode(total_instance_point.x());
-        assert_eq!(x_coord, expected_x_coord);
 
         // The hash of the message:
         let hashed_message = Scalar::reduce(&U256::from_be_slice(&message_to_sign));
@@ -1980,9 +1995,8 @@ mod tests {
         }
 
         // Phase 3
-        let mut x_coords: Vec<String> = Vec::with_capacity(parameters.threshold as usize);
-        let mut broadcast_3to4: Vec<Broadcast3to4<TestCurve>> =
-            Vec::with_capacity(parameters.threshold as usize);
+        let mut nonce_points = Vec::with_capacity(parameters.threshold as usize);
+        let mut broadcast_3to4: BTreeMap<PartyIndex, Broadcast3to4<TestCurve>> = BTreeMap::new();
         for party_index in executing_parties.clone() {
             let result = parties[(party_index.as_u8() - 1) as usize].sign_phase3(
                 all_data.get(&party_index).unwrap(),
@@ -1994,18 +2008,15 @@ mod tests {
                 Err(abort) => {
                     panic!("Party {} aborted: {:?}", abort.index, abort.description());
                 }
-                Ok((x_coord, broadcast)) => {
-                    x_coords.push(x_coord);
-                    broadcast_3to4.push(broadcast);
+                Ok((nonce_point, broadcast)) => {
+                    nonce_points.push(nonce_point);
+                    broadcast_3to4.insert(party_index, broadcast);
                 }
             }
         }
 
-        // We verify all parties got the same x coordinate.
-        let x_coord = x_coords[0].clone(); // We take the first one as reference.
-        for i in 1..parameters.threshold {
-            assert_eq!(x_coord, x_coords[i as usize]);
-        }
+        let nonce_point = nonce_points[0];
+        assert!(nonce_points.iter().all(|point| *point == nonce_point));
 
         // Communication round 3
         // This is a broadcast to all parties. The desired result is already broadcast_3to4.
@@ -2015,7 +2026,7 @@ mod tests {
         let some_index = executing_parties[0];
         let result = parties[(some_index.as_u8() - 1) as usize].sign_phase4(
             all_data.get(&some_index).unwrap(),
-            &x_coord,
+            &nonce_point,
             &broadcast_3to4,
             true,
         );
@@ -2045,11 +2056,21 @@ mod tests {
             message_hash: tagged_hash(b"test-sign", &[b"Message to sign!"]),
         };
 
-        let received = vec![Broadcast3to4 {
-            u: Scalar::ZERO,
-            w: Scalar::ONE,
-        }];
-        let result = parties[0].sign_phase4(&data, "01", &received, true);
+        let nonce_point = AffinePoint::GENERATOR;
+        let received = [PartyIndex::new(1).unwrap(), PartyIndex::new(2).unwrap()]
+            .into_iter()
+            .map(|index| {
+                (
+                    index,
+                    Broadcast3to4 {
+                        u: Scalar::ZERO,
+                        w: Scalar::ONE,
+                        nonce_point,
+                    },
+                )
+            })
+            .collect();
+        let result = parties[0].sign_phase4(&data, &nonce_point, &received, true);
         let abort = result.expect_err("zero denominator should return abort");
         assert_eq!(abort.kind, AbortKind::Recoverable);
         assert!(matches!(abort.reason, AbortReason::ZeroDenominator));
@@ -2256,9 +2277,9 @@ mod tests {
         unique_kept_2to3: &BTreeMap<PartyIndex, UniqueKeep2to3<TestCurve>>,
         kept_2to3: &BTreeMap<PartyIndex, BTreeMap<PartyIndex, KeepPhase2to3<TestCurve>>>,
         received_2to3: &BTreeMap<PartyIndex, Vec<TransmitPhase2to3<TestCurve>>>,
-    ) -> (String, Vec<Broadcast3to4<TestCurve>>) {
-        let mut x_coords: Vec<String> = Vec::with_capacity(2);
-        let mut broadcasts: Vec<Broadcast3to4<TestCurve>> = Vec::with_capacity(2);
+    ) -> (AffinePoint, BTreeMap<PartyIndex, Broadcast3to4<TestCurve>>) {
+        let mut nonce_points = Vec::with_capacity(2);
+        let mut broadcasts = BTreeMap::new();
         for party_index in [PartyIndex::new(1).unwrap(), PartyIndex::new(2).unwrap()] {
             let result = parties[(party_index.as_u8() - 1) as usize].sign_phase3(
                 all_data.get(&party_index).unwrap(),
@@ -2270,15 +2291,15 @@ mod tests {
                 Err(abort) => {
                     panic!("Party {} aborted: {:?}", abort.index, abort.description());
                 }
-                Ok((x_coord, broadcast)) => {
-                    x_coords.push(x_coord);
-                    broadcasts.push(broadcast);
+                Ok((nonce_point, broadcast)) => {
+                    nonce_points.push(nonce_point);
+                    broadcasts.insert(party_index, broadcast);
                 }
             }
         }
 
-        assert_eq!(x_coords[0], x_coords[1]);
-        (x_coords[0].clone(), broadcasts)
+        assert_eq!(nonce_points[0], nonce_points[1]);
+        (nonce_points[0], broadcasts)
     }
 
     /// Tests if phase 2 rejects messages from unknown senders.
@@ -2651,7 +2672,7 @@ mod tests {
                 &kept_1to2,
                 &received_1to2,
             );
-            let (x_coord, broadcasts) = run_two_party_phase3(
+            let (nonce_point, broadcasts) = run_two_party_phase3(
                 &parties,
                 &all_data,
                 &unique_kept_2to3,
@@ -2661,8 +2682,9 @@ mod tests {
             let party_one = PartyIndex::new(1).unwrap();
             let data = all_data.get(&party_one).unwrap();
             let (signature, _) = parties[0]
-                .sign_phase4(data, &x_coord, &broadcasts, true)
+                .sign_phase4(data, &nonce_point, &broadcasts, true)
                 .unwrap();
+            let x_coord = hex::encode(nonce_point.x());
             assert!(verify_ecdsa_signature::<TestCurve>(
                 &data.message_hash,
                 &parties[0].pk,
@@ -2928,24 +2950,47 @@ mod tests {
             .into_iter()
             .map(|(index, messages)| (index, messages.iter().map(frame_round_trip).collect()))
             .collect();
-        let (x_coord, broadcasts) = run_two_party_phase3(
+        let (nonce_point, broadcasts) = run_two_party_phase3(
             &parties,
             &all_data,
             &unique_kept_2to3,
             &kept_2to3,
             &received_2to3,
         );
-        let broadcasts: Vec<_> = broadcasts.iter().map(frame_round_trip).collect();
+        use crate::protocols::messages::{PhaseInput, PhaseOutput};
+        let mut input = PhaseInput {
+            broadcasts: BTreeMap::new(),
+            p2p: BTreeMap::new(),
+        };
+        for (&sender, message) in &broadcasts {
+            let mut output = PhaseOutput::new();
+            output.add_broadcast(message).unwrap();
+            let frame = output.broadcasts.pop().unwrap();
+            assert_eq!(frame[..6], [0x12, 0, 0, 0, 100, 32]);
+            assert_eq!(frame[6..38], message.u.to_bytes()[..]);
+            assert_eq!(frame[38], 32);
+            assert_eq!(frame[39..71], message.w.to_bytes()[..]);
+            assert_eq!(frame[71], 33);
+            assert_eq!(
+                frame[72..],
+                *message.nonce_point.to_sec1_point(true).as_bytes()
+            );
+            input.broadcasts.insert(sender.as_u8(), frame);
+        }
+        let broadcasts = broadcasts
+            .keys()
+            .map(|&sender| (sender, input.get_broadcast(sender.as_u8()).unwrap()))
+            .collect();
 
         let party_one = PartyIndex::new(1).unwrap();
         let data = all_data.get(&party_one).unwrap();
         let (signature, _) = parties[0]
-            .sign_phase4(data, &x_coord, &broadcasts, true)
+            .sign_phase4(data, &nonce_point, &broadcasts, true)
             .unwrap();
         assert!(verify_ecdsa_signature::<TestCurve>(
             &data.message_hash,
             &parties[0].pk,
-            &x_coord,
+            &hex::encode(nonce_point.x()),
             &signature
         ));
     }
@@ -3002,7 +3047,7 @@ mod tests {
             &kept_1to2,
             &received_1to2,
         );
-        let (x_coord, mut broadcasts) = run_two_party_phase3(
+        let (nonce_point, mut broadcasts) = run_two_party_phase3(
             &parties,
             &all_data,
             &unique_kept_2to3,
@@ -3010,11 +3055,12 @@ mod tests {
             &received_2to3,
         );
 
-        broadcasts[0].w += Scalar::ONE;
+        let party_one = PartyIndex::new(1).unwrap();
+        broadcasts.get_mut(&party_one).unwrap().w += Scalar::ONE;
 
         let result = parties[0].sign_phase4(
-            all_data.get(&PartyIndex::new(1).unwrap()).unwrap(),
-            &x_coord,
+            all_data.get(&party_one).unwrap(),
+            &nonce_point,
             &broadcasts,
             true,
         );

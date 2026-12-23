@@ -347,6 +347,7 @@ impl<C: DklsCurve> PublicKeyPackage<C> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use elliptic_curve::point::AffineCoordinates;
 
     use std::collections::BTreeMap;
 
@@ -558,29 +559,29 @@ mod tests {
             received_2to3.insert(party_index, messages);
         }
 
-        let mut x_coords = Vec::with_capacity(signers.len());
-        let mut broadcast_3to4 = Vec::with_capacity(signers.len());
+        let mut nonce_points = Vec::with_capacity(signers.len());
+        let mut broadcast_3to4 = BTreeMap::new();
         for &party_index in signers {
-            let (x_coord, broadcast) = party(party_index).sign_phase3(
+            let (nonce_point, broadcast) = party(party_index).sign_phase3(
                 all_data.get(&party_index).unwrap(),
                 unique_kept_2to3.get(&party_index).unwrap().clone(),
                 kept_2to3.get(&party_index).unwrap().clone(),
                 received_2to3.get(&party_index).unwrap(),
             )?;
-            x_coords.push(x_coord);
-            broadcast_3to4.push(broadcast);
+            nonce_points.push(nonce_point);
+            broadcast_3to4.insert(party_index, broadcast);
         }
-        assert!(x_coords.iter().all(|x| *x == x_coords[0]));
+        assert!(nonce_points.iter().all(|point| *point == nonce_points[0]));
 
         let first = signers[0];
         let (signature, _recovery_id) = party(first).sign_phase4(
             all_data.get(&first).unwrap(),
-            &x_coords[0],
+            &nonce_points[0],
             &broadcast_3to4,
             true,
         )?;
 
-        Ok((x_coords[0].clone(), signature))
+        Ok((hex::encode(nonce_points[0].x()), signature))
     }
 
     fn signers() -> Vec<PartyIndex> {

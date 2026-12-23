@@ -1862,9 +1862,8 @@ mod tests {
         }
 
         // Phase 3
-        let mut x_coords: Vec<String> = Vec::with_capacity(parameters.threshold as usize);
-        let mut broadcast_3to4: Vec<Broadcast3to4<Secp256k1>> =
-            Vec::with_capacity(parameters.threshold as usize);
+        let mut nonce_points = Vec::with_capacity(parameters.threshold as usize);
+        let mut broadcast_3to4: BTreeMap<PartyIndex, Broadcast3to4<Secp256k1>> = BTreeMap::new();
         for party_index in executing_parties.clone() {
             let result = parties[(party_index.as_u8() - 1) as usize].sign_phase3(
                 all_data.get(&party_index).unwrap(),
@@ -1876,18 +1875,15 @@ mod tests {
                 Err(abort) => {
                     panic!("Party {} aborted: {:?}", abort.index, abort.description());
                 }
-                Ok((x_coord, broadcast)) => {
-                    x_coords.push(x_coord);
-                    broadcast_3to4.push(broadcast);
+                Ok((nonce_point, broadcast)) => {
+                    nonce_points.push(nonce_point);
+                    broadcast_3to4.insert(party_index, broadcast);
                 }
             }
         }
 
-        // We verify all parties got the same x coordinate.
-        let x_coord = x_coords[0].clone(); // We take the first one as reference.
-        for i in 1..parameters.threshold {
-            assert_eq!(x_coord, x_coords[i as usize]);
-        }
+        let nonce_point = nonce_points[0];
+        assert!(nonce_points.iter().all(|point| *point == nonce_point));
 
         // Communication round 3
         // This is a broadcast to all parties. The desired result is already broadcast_3to4.
@@ -1896,7 +1892,7 @@ mod tests {
         let some_index = executing_parties[0];
         let result = parties[(some_index.as_u8() - 1) as usize].sign_phase4(
             all_data.get(&some_index).unwrap(),
-            &x_coord,
+            &nonce_point,
             &broadcast_3to4,
             true,
         );
@@ -2416,9 +2412,8 @@ mod tests {
         }
 
         // Phase 3
-        let mut x_coords: Vec<String> = Vec::with_capacity(parameters.threshold as usize);
-        let mut broadcast_3to4: Vec<Broadcast3to4<Secp256k1>> =
-            Vec::with_capacity(parameters.threshold as usize);
+        let mut nonce_points = Vec::with_capacity(parameters.threshold as usize);
+        let mut broadcast_3to4: BTreeMap<PartyIndex, Broadcast3to4<Secp256k1>> = BTreeMap::new();
         for party_index in executing_parties.clone() {
             let result = parties[(party_index.as_u8() - 1) as usize].sign_phase3(
                 all_data.get(&party_index).unwrap(),
@@ -2430,18 +2425,15 @@ mod tests {
                 Err(abort) => {
                     panic!("Party {} aborted: {:?}", abort.index, abort.description());
                 }
-                Ok((x_coord, broadcast)) => {
-                    x_coords.push(x_coord);
-                    broadcast_3to4.push(broadcast);
+                Ok((nonce_point, broadcast)) => {
+                    nonce_points.push(nonce_point);
+                    broadcast_3to4.insert(party_index, broadcast);
                 }
             }
         }
 
-        // We verify all parties got the same x coordinate.
-        let x_coord = x_coords[0].clone(); // We take the first one as reference.
-        for i in 1..parameters.threshold {
-            assert_eq!(x_coord, x_coords[i as usize]);
-        }
+        let nonce_point = nonce_points[0];
+        assert!(nonce_points.iter().all(|point| *point == nonce_point));
 
         // Communication round 3
         // This is a broadcast to all parties. The desired result is already broadcast_3to4.
@@ -2450,7 +2442,7 @@ mod tests {
         let some_index = executing_parties[0];
         let result = parties[(some_index.as_u8() - 1) as usize].sign_phase4(
             all_data.get(&some_index).unwrap(),
-            &x_coord,
+            &nonce_point,
             &broadcast_3to4,
             true,
         );

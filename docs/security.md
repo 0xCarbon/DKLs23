@@ -21,7 +21,7 @@ honest execution, but if a counterparty cheats during the COTe consistency check
 or the multiplication verification step, information about the reused OT state
 leaks.
 
-**Mandatory response**: When a multiplication or consistency check fails, the
+**Mandatory response**: When an OT or multiplication check requires a ban, the
 abort carries `AbortKind::BanCounterparty(index)`. The application MUST
 permanently exclude the identified party from all future signing and refresh
 sessions. Failure to do so enables gradual key extraction across sessions.
@@ -58,6 +58,16 @@ initializations differ (for example, after a DKG or refresh retried under the
 same session id) get the same recoverable mismatch. A fresh `sign_id` per
 attempt, and a fresh session id per DKG or refresh attempt, are still
 recommended.
+
+## Signing nonce consistency
+
+Each phase-3 `Broadcast3to4` carries the sender's aggregate nonce point `R`
+alongside its signature shares. The application supplies one broadcast per
+authenticated signer, including its own. Before assembling a signature,
+phase 4 compares each full point with the locally computed `R`. A mismatch
+produces a recoverable `NoncePointMismatch`. The mismatch alone cannot
+identify a signer to ban. See steps 3d and 4a of
+[ePrint 2026/929](https://eprint.iacr.org/2026/929).
 
 ## Memory Safety
 
